@@ -1,11 +1,13 @@
 html
 {
-	background-color: #fff;
+	background-color: #102840;
 }
 
 body
 {
-	text-align:center;
+	background-color: #102a45;
+    color: #e9f3ff;
+    text-align:center;
 	padding-top: 10%;
 	overflow: auto;
 }
@@ -20,7 +22,7 @@ body
 	height:20mm;
 	line-height: 20mm;
 	font-size: 6mm;
-	color: #009688;
+	color: #88d9f7;
 }
 
 #STip

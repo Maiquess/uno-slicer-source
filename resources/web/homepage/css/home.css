@@ -1,3 +1,22 @@
+/* Default JP3D studio palette, shared with Letra Fácil. */
+:root {
+    color-scheme: dark;
+    --bg-color: #102a45;
+    --bg-color-sidebar: #102840;
+    --bg-color-secondary: #214b65;
+    --bg-color-alt: #173854;
+    --fg-color-text: #e9f3ff;
+    --fg-color-label: #abc3da;
+    --fg-color-disabled: #a7c4df;
+    --main-color: #305b7d;
+    --main-color-fixed: #88d9f7;
+    --focus-bg-item: #244967;
+    --focus-bg-box: #214b65;
+    --border-color: #426786;
+    --icon-color: #abc3da;
+    --button-bg-hover: #305b7d;
+}
+
 *
 {
 	padding:0px;
