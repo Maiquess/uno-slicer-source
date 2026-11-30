@@ -49,7 +49,7 @@ static std::map<wxColour, wxColour> gDarkColors{
     {"#ABABAB", "#ABABAB"},
     {"#D9D9D9", "#27272A"}, // rgb(217, 217, 217)  Sidebar > Toggle button track color
     {"#FFFEFE", "#D8D9D9"}, // rgb(255, 254, 254)  Sidebar > Toggle button thumb color
-    {"#EBF9F0", "#293F34"},
+    {"#EAF4FA", "#25394D"},
     //{"#F0F0F0", "#4C4C54"},
     // ORCA
     {"#C9DFED", "#1B3853"}, // rgb(201, 223, 237)  Dropdown checked item background color > ORCA color with %25 opacity
