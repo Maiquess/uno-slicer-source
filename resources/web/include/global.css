@@ -16,9 +16,9 @@
 	{"#EEEEEE", "#4C4C55"} sidebar
 	{"#FEFFFF", "#242428"} bg color-
 	*/
-	--main-color			: #244967;
-	--main-color-hover		: #305B7D;
-	--main-color-fixed		: #244967;
+	--main-color			: #24649D;
+	--main-color-hover		: #347BB0;
+	--main-color-fixed		: #24649D;
 	--bg-color				: #FFFFFF;
 	--bg-color-secondary	: #F4F4F4;
 	--bg-color-alt			: #F0F0F0;
@@ -48,9 +48,9 @@
   
 @media (prefers-color-scheme: dark) { 
 :root {
-	--main-color			: #244967;
+	--main-color			: #1C4978;
 	--main-color-hover		: #305B7D;
-	--main-color-fixed		: #244967;
+	--main-color-fixed		: #24649D;
 	--bg-color				: #2D2D31;
 	--bg-color-secondary	: #36363B;
 	--bg-color-alt			: #242428;
@@ -58,8 +58,8 @@
 	--fg-color-text			: #EFEFF0;
 	--fg-color-label		: #B2B3B5;
 	--fg-color-disabled		: #65656A;
-	--focus-bg-item			: #214B65;
-	--focus-bg-box			: #173854;
+	--focus-bg-item			: #1B3853;
+	--focus-bg-box			: #25374A;
 	--border-color			: #4A4A51;
 	--icon-color			: #949494;
 	--button-fg-light		: #FEFEFE;
