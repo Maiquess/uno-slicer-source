@@ -211,7 +211,7 @@ void AppConfig::set_defaults()
             set("use_inches", "0");
 
         if (get("default_page").empty())
-            set("default_page", "0");
+            set("default_page", "1");
     }
     else {
 #ifdef _WIN32
