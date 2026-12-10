@@ -1,0 +1,19 @@
+name: Uno Slicer Windows release build
+
+on:
+  push:
+    branches:
+      - uno-beta-3-windows-ci
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-x64:
+    name: Build Windows x64
+    uses: ./.github/workflows/build_check_cache.yml
+    with:
+      os: windows-2022
+      arch: x64
+      compiler: msvc
