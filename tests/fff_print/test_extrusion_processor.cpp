@@ -1103,3 +1103,31 @@ TEST_CASE("Benchmark caged overhang interior sampling", "[ExtrusionProcessor][!b
         return caged_overhang_gcode(wall_generator);
     };
 }
+
+TEST_CASE("A wall loop speed cap also slows its supported side when the front is unsupported", "[ExtrusionProcessor][Regression]")
+{
+    const double cap = 17.;
+    const auto rates = [&](double speed_limit) {
+        auto config = caged_overhang_config("classic");
+        config.set_deserialize_strict({{"overhang_whole_loop_speed", speed_limit},
+                                      {"enable_arc_fitting", "disabled"}});
+        auto wedge = wedge_mesh();
+        for (auto &v : wedge.its.vertices)
+            if (v.z() == 0.f && v.y() == float(wedge_base_front_y))
+                v.y() = 6.f;
+        Print print;
+        Model model;
+        init_print(std::vector<TriangleMesh>{std::move(wedge)}, print, model, config, nullptr, false);
+        return outer_wall_feed_rates(gcode(print), [](const GCodeReader &self, const GCodeReader::GCodeLine &line) {
+            const double z = line.new_Z(self);
+            return z > 2. * caged_layer_height && z < wedge_height - .05 &&
+                self.y() > wedge_back_y - 1. && line.new_Y(self) > wedge_back_y - 1.;
+        });
+    };
+    const auto normal = rates(0.);
+    const auto limited = rates(cap);
+    REQUIRE_FALSE(normal.empty());
+    REQUIRE_FALSE(limited.empty());
+    CHECK(*std::max_element(normal.begin(), normal.end()) > cap * MM_PER_MIN);
+    CHECK(*std::max_element(limited.begin(), limited.end()) <= (cap + .05) * MM_PER_MIN);
+}

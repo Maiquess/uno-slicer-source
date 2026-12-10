@@ -14,6 +14,7 @@
 // To show a message box if GUI initialization ends up with an exception thrown.
 #include <vector>
 #include <utility>
+#include <wx/event.h>
 #include <wx/init.h>
 #include "libslic3r/Exception.hpp"
 #include <boost/log/trivial.hpp>
@@ -79,10 +80,10 @@ int GUI_Run(GUI_InitParams &params)
         }
     } catch (const Slic3r::Exception &ex) {
         BOOST_LOG_TRIVIAL(error) << ex.what() << std::endl;
-        wxMessageBox(boost::nowide::widen(ex.what()), _L("Orca Slicer GUI initialization failed"), wxICON_STOP);
+        wxMessageBox(boost::nowide::widen(ex.what()), _L("Uno Slicer GUI initialization failed"), wxICON_STOP);
     } catch (const std::exception &ex) {
         BOOST_LOG_TRIVIAL(error) << ex.what() << std::endl;
-        wxMessageBox(format_wxstr(_L("Fatal error, exception: %1%"), ex.what()), _L("Orca Slicer GUI initialization failed"), wxICON_STOP);
+        wxMessageBox(format_wxstr(_L("Fatal error, exception: %1%"), ex.what()), _L("Uno Slicer GUI initialization failed"), wxICON_STOP);
     }
     // error
     return 1;

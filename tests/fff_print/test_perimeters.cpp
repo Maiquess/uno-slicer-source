@@ -6,10 +6,13 @@
 #include <catch2/matchers/catch_matchers.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include "libslic3r/ExtrusionEntity.hpp"
+#include "libslic3r/HolePerimeters.hpp"
+#include "libslic3r/ContinuousWalls.hpp"
 #include "libslic3r/ExtrusionEntityCollection.hpp"
 #include "libslic3r/Layer.hpp"
 #include "libslic3r/Print.hpp"
 #include "libslic3r/GCodeReader.hpp"
+#include "libslic3r/GCode/GCodeProcessor.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/TriangleMesh.hpp"
 
@@ -1726,4 +1729,151 @@ TEST_CASE("Changing the brim updates the wall order of the first layer", "[Perim
     // The change does turn the first layer around.
     REQUIRE(before != fresh);
     CHECK(after == fresh);
+}
+
+TEST_CASE("Extra hole walls reserve infill space and stop before the outer wall", "[Perimeters][Regression]")
+{
+    using namespace Slic3r;
+    const auto rectangle = [](double x0, double y0, double x1, double y1) {
+        return Polygon({Point::new_scale(x0, y0), Point::new_scale(x1, y0),
+                        Point::new_scale(x1, y1), Point::new_scale(x0, y1)});
+    };
+    const Polygon outer = rectangle(0., 0., 20., 20.);
+    Polygon middle = rectangle(8., 8., 12., 12.);
+    middle.make_clockwise();
+    ExPolygons fill{ExPolygon(outer, middle)};
+    const double original_area = fill.front().area();
+    const ExPolygons support{ExPolygon(outer)};
+    const auto added = HolePerimeters::reinforce(fill, &support, 2, scale_(.4), scale_(.45));
+    REQUIRE(added.size() == 2);
+    CHECK(added.front().area() < added.back().area());
+    REQUIRE(fill.size() == 1);
+    CHECK(fill.front().contour.area() == outer.area());
+    CHECK(fill.front().area() < original_area);
+
+    Polygon near_outer = rectangle(.45, 2., 1.45, 4.);
+    near_outer.make_clockwise();
+    ExPolygons narrow{ExPolygon(outer, near_outer)};
+    CHECK(HolePerimeters::reinforce(narrow, &support, 1, scale_(.4), scale_(.45)).empty());
+}
+
+TEST_CASE("Box letter rims print eight adjacent walls from the opening outwards", "[Perimeters][Regression]")
+{
+    const bool legacy_inside_out = GENERATE(false, true);
+    auto config = tube_config("box_letter", 8);
+    config.set_deserialize_strict({
+        {"box_letter_direction", legacy_inside_out ? "inside_out" : "outside_in"},
+        {"nozzle_diameter", "1"},
+        {"initial_layer_line_width", 1.0},
+        {"inner_wall_line_width", 1.0},
+        {"outer_wall_line_width", 1.0},
+        {"elefant_foot_compensation", 0.0},
+    });
+    constexpr double rim_width = 8.;
+    Print print;
+    Model model;
+    round_tube(print, model, config, rim_width);
+    for (const Layer *layer : print.objects().front()->layers()) {
+        CAPTURE(layer->id(), legacy_inside_out);
+        const LayerRegion &region = *layer->regions().front();
+        const auto walls = region.perimeters.flatten();
+        REQUIRE(walls.entities.size() == 8);
+        REQUIRE(region.fill_surfaces.empty());
+        const Vec2d axis = get_extents(layer->lslices).center().cast<double>();
+        double previous_radius = 0.;
+        double first_edge = 0.;
+        double last_edge = 0.;
+        for (size_t index = 0; index < walls.entities.size(); ++index) {
+            const auto *loop = dynamic_cast<const ExtrusionLoop *>(walls.entities[index]);
+            REQUIRE(loop != nullptr);
+            CHECK(loop->role() == erPerimeter);
+            const double radius = unscale<double>((loop->first_point().cast<double>() - axis).norm());
+            const double width = loop->paths.front().width;
+            if (index > 0) {
+                CHECK(radius > previous_radius);
+                CHECK(std::abs(radius - previous_radius) <= width + 0.02);
+            } else {
+                first_edge = radius - 0.5 * width;
+            }
+            last_edge = radius + 0.5 * width;
+            previous_radius = radius;
+        }
+        CHECK_THAT(first_edge, Catch::Matchers::WithinAbs(tube_radius - rim_width, 0.05));
+        CHECK_THAT(last_edge, Catch::Matchers::WithinAbs(tube_radius, 0.05));
+    }
+
+    // A valid perimeter collection must also survive G-code export and keep its radial order.
+    GCodeProcessorResult result;
+    REQUIRE_FALSE(gcode(print, &result).empty());
+    std::vector<Vec2f> first_layer_walls;
+    Vec2f min_xy = Vec2f::Constant(std::numeric_limits<float>::max());
+    Vec2f max_xy = Vec2f::Constant(std::numeric_limits<float>::lowest());
+    for (const auto &move : result.moves) {
+        if (move.type != EMoveType::Extrude || move.extrusion_role != erPerimeter ||
+            std::abs(move.position.z() - first_layer_z) > EPSILON)
+            continue;
+        const Vec2f xy = move.position.head<2>();
+        min_xy = min_xy.cwiseMin(xy);
+        max_xy = max_xy.cwiseMax(xy);
+        first_layer_walls.push_back(xy);
+    }
+    REQUIRE_FALSE(first_layer_walls.empty());
+    const Vec2f center = (min_xy + max_xy) * 0.5f;
+    std::vector<float> emitted_radii;
+    for (const Vec2f &xy : first_layer_walls) {
+        const float radius = (xy - center).norm();
+        if (emitted_radii.empty() || std::abs(radius - emitted_radii.back()) > 0.4f)
+            emitted_radii.push_back(radius);
+    }
+    REQUIRE(emitted_radii.size() == 8);
+    CHECK(std::is_sorted(emitted_radii.begin(), emitted_radii.end()));
+}
+
+TEST_CASE("Box letter rims keep the opening first when the classic geometry is needed", "[Perimeters][Regression]")
+{
+    auto config = tube_config("box_letter", 3);
+    config.set_deserialize_strict({
+        {"wall_sequence", "outer wall/inner wall"},
+        {"elefant_foot_compensation", 0.0},
+    });
+    constexpr double rim_width = 8.;
+    Print print;
+    Model model;
+    round_tube(print, model, config, rim_width);
+    for (const auto &loops : tube_loops(print, rim_width)) {
+        REQUIRE(loops.size() == 6);
+        CHECK(side_insets(loops, TubeSide::Hole) == std::vector<int>{0, 1, 2});
+        CHECK(side_insets(loops, TubeSide::Contour) == std::vector<int>{2, 1, 0});
+        CHECK(loops.front().side == TubeSide::Hole);
+        CHECK(loops.back().side == TubeSide::Contour);
+    }
+    REQUIRE_FALSE(gcode(print).empty());
+}
+
+TEST_CASE("Continuous inner walls join supported nested loops with a continuous extrusion budget", "[Perimeters][Regression]")
+{
+    using namespace Slic3r;
+    const auto square = [](double low, double high) {
+        return Polygon({Point::new_scale(low, low), Point::new_scale(high, low),
+                        Point::new_scale(high, high), Point::new_scale(low, high)});
+    };
+    const auto loop = [&](double low, double high, ExtrusionRole role = erPerimeter) {
+        ExtrusionPath path(role, .08, .45f, .2f);
+        const Polygon outline = square(low, high);
+        for (const Point &point : outline.points)
+            path.polyline.append(Point3(point, 0));
+        path.polyline.append(path.polyline.points.front());
+        return ExtrusionLoop(std::move(path));
+    };
+    const auto a = loop(1., 19.);
+    const auto b = loop(1.4, 18.6);
+    const ExPolygons support{ExPolygon(square(0., 20.))};
+    const auto merged = ContinuousWalls::join(a, b, support);
+    REQUIRE(merged);
+    REQUIRE(merged->paths.size() >= 3);
+    for (size_t i = 1; i < merged->paths.size(); ++i)
+        CHECK(merged->paths[i - 1].last_point3() == merged->paths[i].first_point3());
+    CHECK_THAT(merged->total_volume(), Catch::Matchers::WithinAbs(a.total_volume() + b.total_volume(), .001));
+    CHECK_FALSE(ContinuousWalls::join(a, loop(1.4, 18.6, erExternalPerimeter), support));
+    CHECK_FALSE(ContinuousWalls::join(a, b, ExPolygons{ExPolygon(square(5., 15.))}));
 }

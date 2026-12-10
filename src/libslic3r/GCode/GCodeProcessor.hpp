@@ -62,6 +62,8 @@ inline constexpr float DEFAULT_FILAMENT_DENSITY = 1.245f;
         Travel,
         Wipe,
         Extrude,
+        Coast,
+        CombedTravel,
         Count
     };
 
@@ -1256,6 +1258,8 @@ inline constexpr float DEFAULT_FILAMENT_DENSITY = 1.245f;
         ExclusionVolumePathChecker m_exclusion_volume_path_checker;
         CachedPosition m_cached_position;
         bool m_wiping;
+        bool m_coasting{false};
+        bool m_combing{false};
         bool m_flushing; // mark a section with real flush
         bool m_virtual_flushing; // mark a section with virtual flush, only for statistics
         bool m_wipe_tower;

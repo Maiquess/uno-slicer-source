@@ -166,3 +166,25 @@ TEST_CASE("Non-belt start G-code moves keep the first-layer Z in the processor",
     CHECK_THAT(result.moves[first_extrude].position.z(),     WithinAbs(50., 1e-3));
     CHECK_THAT(result.moves[first_extrude - 1].position.z(), WithinAbs(0.3, 1e-3));
 }
+
+TEST_CASE("Combing markers distinguish non-retracted travel in the preview", "[GCodeProcessor][Regression]")
+{
+    GCodeProcessor processor;
+    processor.apply_config(FullPrintConfig{});
+    processor.process_buffer(
+        "G90\n"
+        "M83\n"
+        "G1 Z0.4 F3000\n"
+        ";UNO_COMBING_BEGIN\n"
+        "G1 X10 Y10 F6000\n"
+        ";UNO_COMBING_END\n"
+        "G1 E-0.8 F2100\n"
+        "G1 X20 Y10 F6000\n");
+
+    const auto &result = processor.get_result();
+    REQUIRE(result.moves.size() >= 3);
+    const size_t last = result.moves.size() - 1;
+    CHECK(result.moves[last - 2].type == EMoveType::CombedTravel);
+    CHECK(result.moves[last - 1].type == EMoveType::Retract);
+    CHECK(result.moves[last].type == EMoveType::Travel);
+}

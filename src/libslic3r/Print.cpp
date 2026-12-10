@@ -615,6 +615,7 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
             osteps.emplace_back(posSimplifySupportPath);
         } else if (
                opt_key == "initial_layer_line_width"
+            || opt_key == "initial_layer_infill_line_width"
             || opt_key == "min_layer_height"
             || opt_key == "max_layer_height"
             //|| opt_key == "resolution"
@@ -2088,6 +2089,14 @@ StringObjectException Print::validate(std::vector<StringObjectException> *warnin
 
     if (extruders.empty())
         return { L("No extrusions under current settings.") };
+
+    const bool coasting_enabled = std::any_of(m_print_regions.begin(), m_print_regions.end(),
+        [](const auto &region) { return region->config().coasting_enabled.value; });
+    if (coasting_enabled && std::any_of(m_config.enable_pressure_advance.values.begin(), m_config.enable_pressure_advance.values.end(),
+                                        [](bool enabled) { return enabled; })) {
+        warn(L("Coasting and Pressure Advance are both enabled. Their combined compensation can cause underextrusion."),
+             "coasting_enabled");
+    }
 
     // A flow ratio of 0 would extrude nothing, and a nil one would write NaN extrusion lengths.
     {

@@ -354,6 +354,24 @@ static t_config_enum_values s_keys_map_InfillPattern {
 };
 CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(InfillPattern)
 
+static t_config_enum_values s_keys_map_SubTopInfillPattern {
+    { "inherit", int(SubTopInfillPattern::Inherit) },
+    { "rectilinear", int(SubTopInfillPattern::Rectilinear) },
+    { "alignedrectilinear", int(SubTopInfillPattern::AlignedRectilinear) },
+    { "monotonic", int(SubTopInfillPattern::Monotonic) },
+    { "monotonicline", int(SubTopInfillPattern::MonotonicLine) },
+};
+CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(SubTopInfillPattern)
+
+static t_config_enum_values s_keys_map_RetractionCombing {
+    { "off", int(RetractionCombing::Off) },
+    { "internal", int(RetractionCombing::Internal) },
+    { "avoid_external", int(RetractionCombing::AvoidExternal) },
+    { "avoid_top_bottom", int(RetractionCombing::AvoidTopBottom) },
+    { "infill_only", int(RetractionCombing::InfillOnly) },
+};
+CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(RetractionCombing)
+
 static t_config_enum_values s_keys_map_IroningType {
     { "no ironing",     int(IroningType::NoIroning) },
     { "top",            int(IroningType::TopSurfaces) },
@@ -680,9 +698,16 @@ CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(InputShaperType)
 
 static t_config_enum_values s_keys_map_PerimeterGeneratorType{
     { "classic", int(PerimeterGeneratorType::Classic) },
-    { "arachne", int(PerimeterGeneratorType::Arachne) }
+    { "arachne", int(PerimeterGeneratorType::Arachne) },
+    { "box_letter", int(PerimeterGeneratorType::BoxLetter) }
 };
 CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(PerimeterGeneratorType)
+
+static t_config_enum_values s_keys_map_BoxLetterDirection{
+    { "outside_in", int(BoxLetterDirection::OutsideIn) },
+    { "inside_out", int(BoxLetterDirection::InsideOut) }
+};
+CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(BoxLetterDirection)
 
 static t_config_enum_values s_keys_map_ToolChangeOrderingType {
     { "default", int(ToolChangeOrderingType::Default) },
@@ -1146,6 +1171,7 @@ void PrintConfigDef::init_common_params()
     def->set_default_value(new ConfigOptionPercent(100));
 
     def = this->add("layer_height", coFloat);
+    def->mode = comBasic;
     def->label = L("Layer height");
     def->category = L("Quality");
     def->tooltip = L("This is the height for each layer. Smaller layer heights give greater accuracy but longer printing time.");
@@ -1159,7 +1185,7 @@ void PrintConfigDef::init_common_params()
     def->sidetext = L("mm");	// millimeters, CIS languages need translation
     def->min = 0;
     def->max = 214700;
-    def->mode = comSimple;
+    def->mode = comBasic;
     def->set_default_value(new ConfigOptionFloat(100.0));
 
     def           = this->add("extruder_printable_height", coFloats);
@@ -1197,7 +1223,7 @@ void PrintConfigDef::init_common_params()
 
     def = this->add("use_3mf", coBool);
     def->label = L("Use 3MF instead of G-code");
-    def->tooltip = L("Enable this if the printer accepts a 3MF file as the print job. When enabled, Orca Slicer "
+    def->tooltip = L("Enable this if the printer accepts a 3MF file as the print job. When enabled, Uno Slicer "
                      "sends the sliced file as a .gcode.3mf, instead of a plain .gcode file.");
     def->mode = comAdvanced;
     def->cli = ConfigOptionDef::nocli;
@@ -1217,7 +1243,7 @@ void PrintConfigDef::init_common_params()
     def->label = L("Hostname, IP or URL");
     // The URL is an example of the format to type, not a link, so it stays in the text.
     // xgettext:no-url-check
-    def->tooltip = L("Orca Slicer can upload G-code files to a printer host. This field should contain "
+    def->tooltip = L("Uno Slicer can upload G-code files to a printer host. This field should contain "
         "the hostname, IP address or URL of the printer host instance. "
         "Print host behind HAProxy with basic auth enabled can be accessed by putting the user name and password into the URL "
         "in the following format: https://username:password@your-octopi-address/");
@@ -1234,7 +1260,7 @@ void PrintConfigDef::init_common_params()
 
     def = this->add("printhost_apikey", coString);
     def->label = L("API Key / Password");
-    def->tooltip = L("Orca Slicer can upload G-code files to a printer host. This field should contain "
+    def->tooltip = L("Uno Slicer can upload G-code files to a printer host. This field should contain "
         "the API Key or the password required for authentication.");
     def->mode = comAdvanced;
     def->cli = ConfigOptionDef::nocli;
@@ -1342,6 +1368,41 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionBool(INITIAL_REDUCE_CROSSING_WALL));
 
+    def = this->add("retraction_combing", coEnum);
+    def->label = L("Retraction combing");
+    def->category = L("Quality");
+    def->tooltip = L("Route eligible travel inside the selected areas of the current layer to avoid retraction.");
+    def->enum_keys_map = &ConfigOptionEnum<RetractionCombing>::get_enum_values();
+    def->enum_values = { "off", "internal", "avoid_external", "avoid_top_bottom", "infill_only" };
+    def->enum_labels = { L("Disabled"), L("All interior regions"), L("Avoid exterior surfaces"),
+                        L("Avoid top and bottom surfaces"), L("Infill only") };
+    def->mode = comExpertPlus;
+    def->set_default_value(new ConfigOptionEnum<RetractionCombing>(RetractionCombing::Off));
+
+    const auto combing_distance = [this](const char *key, const char *label, const char *tooltip, double distance) {
+        auto *option = this->add(key, coFloat);
+        option->label = label;
+        option->category = L("Quality");
+        option->tooltip = tooltip;
+        option->sidetext = L("mm");
+        option->min = 0;
+        option->mode = comExpertPlus;
+        option->set_default_value(new ConfigOptionFloat(distance));
+    };
+    combing_distance("combing_max_travel", L("Maximum travel without retraction"),
+                     L("An interior route longer than this limit requires retraction. Zero removes the distance limit."), 10.);
+    combing_distance("combing_max_detour", L("Maximum combing detour"),
+                     L("Maximum extra distance over a straight travel move. Zero permits only straight moves."), 8.);
+    combing_distance("combing_wall_clearance", L("Combing wall clearance"),
+                     L("Minimum distance between a combing route and exterior walls."), 0.4);
+
+    def = this->add("combing_force_retract", coBool);
+    def->label = L("Retract when no combing route fits");
+    def->category = L("Quality");
+    def->tooltip = L("Require retraction whenever travel cannot stay within the selected areas and distance limits.");
+    def->mode = comExpertPlus;
+    def->set_default_value(new ConfigOptionBool(true));
+
     def = this->add("max_travel_detour_distance", coFloatOrPercent);
     def->label = L("Avoid crossing walls - Max detour length");
     def->category = L("Quality");
@@ -1354,6 +1415,7 @@ void PrintConfigDef::init_fff_params()
 
     // BBS
     def = this->add("supertack_plate_temp", coInts);
+    def->mode = comBasic;
     def->label = L("Other layers");
     def->tooltip = L("This is the bed temperature for layers except for the first one. A value of 0 means the filament does not support printing on the Cool Plate SuperTack.");
     def->sidetext = L(u8"\u2103" /* °C */);	// degrees Celsius, CIS languages need translation
@@ -1363,6 +1425,7 @@ void PrintConfigDef::init_fff_params()
     def->set_default_value(new ConfigOptionInts{35});
 
     def = this->add("cool_plate_temp", coInts);
+    def->mode = comBasic;
     def->label = L("Other layers");
     def->tooltip = L("This is the bed temperature for layers except for the first one. A value of 0 means the filament does not support printing on the Cool Plate.");
     def->sidetext = L(u8"\u2103" /* °C */);	// degrees Celsius, CIS languages need translation
@@ -1372,6 +1435,7 @@ void PrintConfigDef::init_fff_params()
     def->set_default_value(new ConfigOptionInts{ 35 });
 
     def = this->add("textured_cool_plate_temp", coInts);
+    def->mode = comBasic;
     def->label = L("Other layers");
     def->tooltip = L("This is the bed temperature for layers except for the first one. A value of 0 means the filament does not support printing on the Textured Cool Plate.");
     def->sidetext = L(u8"\u2103" /* °C */);	// degrees Celsius, CIS languages need translation
@@ -1381,6 +1445,7 @@ void PrintConfigDef::init_fff_params()
     def->set_default_value(new ConfigOptionInts{ 40 });
 
     def = this->add("eng_plate_temp", coInts);
+    def->mode = comBasic;
     def->label = L("Other layers");
     def->tooltip = L("This is the bed temperature for layers except for the first one. A value of 0 means the filament does not support printing on the Engineering Plate.");
     def->sidetext = L(u8"\u2103" /* °C */);	// degrees Celsius, CIS languages need translation
@@ -1390,6 +1455,7 @@ void PrintConfigDef::init_fff_params()
     def->set_default_value(new ConfigOptionInts{ 45 });
 
     def = this->add("hot_plate_temp", coInts);
+    def->mode = comBasic;
     def->label = L("Other layers");
     def->tooltip = L("This is the bed temperature for layers except for the first one. A value of 0 means the filament does not support printing on the High Temp Plate.");
     def->sidetext = L(u8"\u2103" /* °C */);	// degrees Celsius, CIS languages need translation
@@ -1399,6 +1465,7 @@ void PrintConfigDef::init_fff_params()
     def->set_default_value(new ConfigOptionInts{ 45 });
 
     def = this->add("textured_plate_temp", coInts);
+    def->mode = comBasic;
     def->label = L("Other layers");
     def->tooltip = L("This is the bed temperature for layers except for the first one. A value of 0 means the filament does not support printing on the Textured PEI Plate.");
     def->sidetext = L(u8"\u2103" /* °C */);	// degrees Celsius, CIS languages need translation
@@ -1408,6 +1475,7 @@ void PrintConfigDef::init_fff_params()
     def->set_default_value(new ConfigOptionInts{45});
 
     def = this->add("supertack_plate_temp_initial_layer", coInts);
+    def->mode = comSimple;
     def->label = L("First layer");
     def->full_label = L("First layer bed temperature");
     def->tooltip = L("This is the bed temperature of the first layer. A value of 0 means the filament does not support printing on the Cool Plate SuperTack.");
@@ -1417,6 +1485,7 @@ void PrintConfigDef::init_fff_params()
     def->set_default_value(new ConfigOptionInts{ 35 });
 
     def = this->add("cool_plate_temp_initial_layer", coInts);
+    def->mode = comSimple;
     def->label = L("First layer");
     def->full_label = L("First layer bed temperature");
     def->tooltip = L("This is the bed temperature of the first layer. A value of 0 means the filament does not support printing on the Cool Plate.");
@@ -1426,6 +1495,7 @@ void PrintConfigDef::init_fff_params()
     def->set_default_value(new ConfigOptionInts{ 35 });
 
     def = this->add("textured_cool_plate_temp_initial_layer", coInts);
+    def->mode = comSimple;
     def->label = L("First layer");
     def->full_label = L("First layer bed temperature");
     def->tooltip = L("This is the bed temperature of the first layer. A value of 0 means the filament does not support printing on the Textured Cool Plate.");
@@ -1435,6 +1505,7 @@ void PrintConfigDef::init_fff_params()
     def->set_default_value(new ConfigOptionInts{ 40 });
 
     def = this->add("eng_plate_temp_initial_layer", coInts);
+    def->mode = comSimple;
     def->label = L("First layer");
     def->full_label = L("First layer bed temperature");
     def->tooltip = L("This is the bed temperature of the first layer. A value of 0 means the filament does not support printing on the Engineering Plate.");
@@ -1444,6 +1515,7 @@ void PrintConfigDef::init_fff_params()
     def->set_default_value(new ConfigOptionInts{ 45 });
 
     def = this->add("hot_plate_temp_initial_layer", coInts);
+    def->mode = comSimple;
     def->label = L("First layer");
     def->full_label = L("First layer bed temperature");
     def->tooltip = L("This is the bed temperature of the first layer. A value of 0 means the filament does not support printing on the High Temp Plate.");
@@ -1452,6 +1524,7 @@ void PrintConfigDef::init_fff_params()
     def->set_default_value(new ConfigOptionInts{ 45 });
 
     def = this->add("textured_plate_temp_initial_layer", coInts);
+    def->mode = comSimple;
     def->label = L("First layer");
     def->full_label = L("First layer bed temperature");
     def->tooltip = L("This is the bed temperature of the first layer. A value of 0 means the filament does not support printing on the Textured PEI Plate.");
@@ -1537,6 +1610,7 @@ void PrintConfigDef::init_fff_params()
     def->set_default_value(new ConfigOptionString());
 
     def = this->add("bottom_shell_layers", coInt);
+    def->mode = comBasic;
     def->label = L("Bottom shell layers");
     def->category = L("Strength");
     def->sidetext = L("layers"); // ORCA add side text
@@ -1740,7 +1814,7 @@ void PrintConfigDef::init_fff_params()
     def->min = 0;
     def->max = 100;
     def->max_literal = 10;
-    def->mode = comAdvanced;
+    def->mode = comBasic;
     def->set_default_value(new ConfigOptionFloatOrPercent(100., true));
 
     def = this->add("internal_bridge_flow", coFloat);
@@ -1970,6 +2044,15 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionFloatOrPercent(50, true));
 
+    def = this->add("overhang_whole_loop_speed", coFloat);
+    def->label = L("Maximum speed for entire overhanging walls");
+    def->category = L("Speed");
+    def->sidetext = L("mm/s");
+    def->tooltip = L("Cap the speed of a complete wall loop containing an unsupported segment. Zero preserves the usual wall speeds.");
+    def->min = 0;
+    def->mode = comExpertPlus;
+    def->set_default_value(new ConfigOptionFloat(0.));
+
     def = this->add("enable_overhang_speed", coBools);
     def->label = L("Slow down for overhangs");
     def->category = L("Speed");
@@ -2085,7 +2168,7 @@ void PrintConfigDef::init_fff_params()
     def->sidetext = L("mm");	// millimeters, CIS languages need translation
     def->min = 0;
     def->max = 100;
-    def->mode = comSimple;
+    def->mode = comBasic;
     def->set_default_value(new ConfigOptionFloat(0.));
 
     def = this->add("leading_brim_length", coFloat);
@@ -2149,7 +2232,7 @@ void PrintConfigDef::init_fff_params()
     def->enum_labels.emplace_back(L("Outer and inner brim"));
     def->enum_labels.emplace_back(L("No-brim"));
     def->enum_labels.emplace_back(L("Leading edge only"));
-    def->mode = comSimple;
+    def->mode = comBasic;
     def->set_default_value(new ConfigOptionEnum<BrimType>(btAutoBrim));
 
     def = this->add("brim_object_gap", coFloat);
@@ -2560,6 +2643,55 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionEnum<EnsureVerticalShellThickness>(EnsureVerticalShellThickness::evstAll));
     
+    def = this->add("small_feature_reinforcement", coBool);
+    def->label = L("Automatic reinforcement of small features");
+    def->category = L("Strength");
+    def->tooltip = L("Increase infill density in small isolated areas of each layer to reinforce fragile details.");
+    def->mode = comExpertPlus;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("small_feature_reinforcement_density", coPercent);
+    def->label = L("Infill reinforcement density");
+    def->category = L("Strength");
+    def->tooltip = L("Infill density inside small features. At 100% the reinforcement is solid. Values below the normal infill density do not reduce it.");
+    def->min = 0;
+    def->max = 100;
+    def->mode = comExpertPlus;
+    def->set_default_value(new ConfigOptionPercent(100.));
+
+    def = this->add("slope_perimeters_only", coBool);
+    def->label = L("Only perimeters on sloped walls");
+    def->category = L("Strength");
+    def->tooltip = L("Avoid adding solid infill and automatic extra overhang perimeters to sloped walls where the neighboring layer contains only perimeters. "
+                     "Keep solid infill that supports actual top and bottom fill surfaces.");
+    def->mode = comExpertPlus;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("expert_bridge_anchor_margin", coFloat);
+    def->label = L("Bridge anchoring margin");
+    def->tooltip = L("Maximum distance a bridge may extend into supporting material for anchoring. Set to zero to use automatic anchoring.");
+    def->sidetext = L("mm");
+    def->min = 0;
+    def->max = 10;
+    def->mode = comExpertPlus;
+    def->set_default_value(new ConfigOptionFloat(0.));
+
+    def = this->add("expert_gap_fill_min_width", coFloat);
+    def->label = L("Minimum perimeter gap width");
+    def->tooltip = L("Skip gap fill between classic perimeters where the gap is narrower than this width. Set to zero to use the automatic minimum.");
+    def->sidetext = L("mm");
+    def->min = 0;
+    def->mode = comExpertPlus;
+    def->set_default_value(new ConfigOptionFloat(0.));
+
+    def = this->add("expert_gap_fill_max_width", coFloat);
+    def->label = L("Maximum perimeter gap width");
+    def->tooltip = L("Skip gap fill between classic perimeters where the gap is wider than this width. Set to zero to use the automatic maximum.");
+    def->sidetext = L("mm");
+    def->min = 0;
+    def->mode = comExpertPlus;
+    def->set_default_value(new ConfigOptionFloat(0.));
+
     auto def_top_fill_pattern = def = this->add("top_surface_pattern", coEnum);
     def->label = L("Top surface pattern");
     def->category = L("Strength");
@@ -2701,6 +2833,34 @@ void PrintConfigDef::init_fff_params()
     def->enum_labels   = def_top_fill_pattern->enum_labels;
     def->set_default_value(new ConfigOptionEnum<InfillPattern>(ipMonotonic));
     
+    def = this->add("infill_flow_above_bridge", coPercent);
+    def->label = L("Solid infill flow above bridges");
+    def->category = L("Strength");
+    def->tooltip = L("Multiply the amount of material in solid infill directly above a bridge, without changing its line spacing.");
+    def->min = 25;
+    def->max = 200;
+    def->mode = comExpertPlus;
+    def->set_default_value(new ConfigOptionPercent(100.));
+
+    def = this->add("infill_density_under_top", coPercent);
+    def->label = L("Infill density below top shells");
+    def->category = L("Strength");
+    def->tooltip = L("Increase sparse infill density immediately below the solid top shell. Zero uses the normal infill density.");
+    def->min = 0;
+    def->max = 100;
+    def->mode = comExpertPlus;
+    def->set_default_value(new ConfigOptionPercent(0.));
+
+    def = this->add("sub_top_infill_pattern", coEnum);
+    def->label = L("Infill pattern directly below the top");
+    def->category = L("Strength");
+    def->tooltip = L("Pattern for solid infill directly below the top surface. Other internal solid layers keep their own pattern.");
+    def->enum_keys_map = &ConfigOptionEnum<SubTopInfillPattern>::get_enum_values();
+    def->enum_values = { "inherit", "rectilinear", "alignedrectilinear", "monotonic", "monotonicline" };
+    def->enum_labels = { L("Use internal solid infill pattern"), L("Rectilinear"), L("Aligned Rectilinear"), L("Monotonic"), L("Monotonic line") };
+    def->mode = comExpertPlus;
+    def->set_default_value(new ConfigOptionEnum<SubTopInfillPattern>(SubTopInfillPattern::Inherit));
+
     def = this->add("outer_wall_line_width", coFloatOrPercent);
     def->label = L("Outer wall");
     def->category = L("Quality");
@@ -2710,7 +2870,7 @@ void PrintConfigDef::init_fff_params()
     def->min = 0;
     def->max = 1000;
     def->max_literal = 10;
-    def->mode = comAdvanced;
+    def->mode = comBasic;
     def->set_default_value(new ConfigOptionFloatOrPercent(0., false));
 
     def = this->add("outer_wall_speed", coFloats);
@@ -2872,7 +3032,7 @@ void PrintConfigDef::init_fff_params()
     def->tooltip = L(
         "This option sets the min point for the allowed bed mesh area. Due to the probe's XY offset, most printers are unable to probe the "
         "entire bed. To ensure the probe point does not go outside the bed area, the minimum and maximum points of the bed mesh should be "
-        "set appropriately. OrcaSlicer ensures that adaptive_bed_mesh_min/adaptive_bed_mesh_max values do not exceed these min/max "
+        "set appropriately. Uno Slicer ensures that adaptive_bed_mesh_min/adaptive_bed_mesh_max values do not exceed these min/max "
         "points. This information can usually be obtained from your printer manufacturer.\n\nThe default setting is (-99999, -99999), which "
         "means there are no limits, thus allowing probing across the entire bed.");
     def->sidetext = L("mm");	// millimeters, CIS languages need translation
@@ -2884,7 +3044,7 @@ void PrintConfigDef::init_fff_params()
     def->tooltip = L(
         "This option sets the max point for the allowed bed mesh area. Due to the probe's XY offset, most printers are unable to probe the "
         "entire bed. To ensure the probe point does not go outside the bed area, the minimum and maximum points of the bed mesh should be "
-        "set appropriately. OrcaSlicer ensures that adaptive_bed_mesh_min/adaptive_bed_mesh_max values do not exceed these min/max "
+        "set appropriately. Uno Slicer ensures that adaptive_bed_mesh_min/adaptive_bed_mesh_max values do not exceed these min/max "
         "points. This information can usually be obtained from your printer manufacturer.\n\nThe default setting is (99999, 99999), which "
         "means there are no limits, thus allowing probing across the entire bed.");
     def->sidetext = L("mm");	// millimeters, CIS languages need translation
@@ -3038,7 +3198,7 @@ void PrintConfigDef::init_fff_params()
     def->min = 0;
     def->max = 1000;
     def->max_literal = 10;
-    def->mode = comAdvanced;
+    def->mode = comBasic;
     def->set_default_value(new ConfigOptionFloatOrPercent(0, false));
 
     def = this->add("reduce_fan_stop_start_freq", coBools);
@@ -3103,7 +3263,7 @@ void PrintConfigDef::init_fff_params()
     def->tooltip = L("Minimum HRC of nozzle required to print the filament. A value of 0 means no checking of the nozzle\'s HRC.");
     def->min     = 0;
     def->max     = 500;
-    def->mode    = comDevelop;
+    def->mode    = comExpertPlus;
     def->set_default_value(new ConfigOptionInts{0});
 
     def = this->add("filament_map", coInts);
@@ -3254,6 +3414,7 @@ void PrintConfigDef::init_fff_params()
     def->set_default_value(new ConfigOptionIntsNullable{0});
 
     def = this->add("filament_diameter", coFloats);
+    def->mode = comSimple;
     def->label = L("Diameter");
     def->tooltip = L("Filament diameter is used to calculate extrusion variables in G-code, so it is important that this is accurate and precise.");
     def->sidetext = L("mm");	// millimeters, CIS languages need translation
@@ -3416,7 +3577,7 @@ void PrintConfigDef::init_fff_params()
     def->label = L("Minimal purge on wipe tower");
     def->tooltip = L("After a tool change, the exact position of the newly loaded filament inside "
                      "the nozzle may not be known, and the filament pressure is likely not yet stable. "
-                     "Before purging the print head into an infill or a sacrificial object, Orca Slicer will always prime "
+                     "Before purging the print head into an infill or a sacrificial object, Uno Slicer will always prime "
                      "this amount of material into the wipe tower to produce successive infill or sacrificial object extrusions reliably.");
     def->sidetext = L(u8"mm³");	// cubic millimeters, CIS languages need translation
     def->min = 0;
@@ -3529,7 +3690,7 @@ void PrintConfigDef::init_fff_params()
         def->enum_values.push_back(filament.name);
     }
 
-    def->mode = comSimple;
+    def->mode = comBasic;
     def->set_default_value(new ConfigOptionStrings { "PLA" });
 
     def = this->add("filament_soluble", coBools);
@@ -3703,6 +3864,7 @@ void PrintConfigDef::init_fff_params()
     def->set_default_value(new ConfigOptionFloat(-1));
 
     def = this->add("sparse_infill_density", coPercent);
+    def->mode = comBasic;
     def->label = L("Sparse infill density");
     def->category = L("Strength");
     // xgettext:no-c-format, no-boost-format
@@ -3711,6 +3873,16 @@ void PrintConfigDef::init_fff_params()
     def->min = 0;
     def->max = 100;
     def->set_default_value(new ConfigOptionPercent(20));
+
+    def = this->add("edge_infill_width", coFloat);
+    def->label = L("Infill at edges only");
+    def->category = L("Strength");
+    def->tooltip = L("Keep internal infill within this distance of the part's edges, including holes. Enter 0 to fill the entire interior. Solid top and bottom shells are preserved.");
+    def->sidetext = L("mm");
+    def->min = 0;
+    def->max = 10000;
+    def->mode = comBasic;
+    def->set_default_value(new ConfigOptionFloat(0));
 
     def           = this->add("align_infill_direction_to_model", coBool);
     def->label    = L("Align directions to model");
@@ -3820,6 +3992,7 @@ void PrintConfigDef::init_fff_params()
     def->set_default_value(new ConfigOptionBool(false));
 
     def = this->add("sparse_infill_pattern", coEnum);
+    def->mode = comBasic;
     def->label = L("Sparse infill pattern");
     def->category = L("Strength");
     def->tooltip = L("This is the line pattern for internal sparse infill.");
@@ -4069,10 +4242,23 @@ void PrintConfigDef::init_fff_params()
     def->min = 0;
     def->max = 1000;
     def->max_literal = 10;
-    def->mode = comAdvanced;
+    def->mode = comBasic;
+    def->set_default_value(new ConfigOptionFloatOrPercent(0., false));
+
+    def = this->add("initial_layer_infill_line_width", coFloatOrPercent);
+    def->label = L("First layer infill width");
+    def->category = L("Quality");
+    def->tooltip = L("Line width for first layer infill. Percentages are relative to the nozzle diameter. Set to zero to use the existing first layer width.");
+    def->sidetext = L("mm or %");
+    def->ratio_over = "nozzle_diameter";
+    def->min = 0;
+    def->max = 1000;
+    def->max_literal = 10;
+    def->mode = comExpertPlus;
     def->set_default_value(new ConfigOptionFloatOrPercent(0., false));
 
     def = this->add("initial_layer_print_height", coFloat);
+    def->mode = comSimple;
     def->label = L("First layer height");
     def->category = L("Quality");
     def->tooltip = L("Height of the first layer. Making the first layer height thicker can improve build plate adhesion.");
@@ -4128,6 +4314,7 @@ void PrintConfigDef::init_fff_params()
     def->set_default_value(new ConfigOptionInt(0));
 
     def = this->add("nozzle_temperature_initial_layer", coInts);
+    def->mode = comSimple;
     def->label = L("First layer");
     def->full_label = L("First layer nozzle temperature");
     def->tooltip = L("Nozzle temperature for printing the first layer with this filament");
@@ -4460,7 +4647,7 @@ void PrintConfigDef::init_fff_params()
     def = this->add("gcode_add_line_number", coBool);
     def->label = L("Add line number");
     def->tooltip = L("Enable this to add line number(Nx) at the beginning of each G-code line.");
-    def->mode = comDevelop;
+    def->mode = comExpertPlus;
     def->set_default_value(new ConfigOptionBool(0));
 
     // BBS
@@ -4516,7 +4703,7 @@ void PrintConfigDef::init_fff_params()
     def->sidetext      = L("HRC");
     def->min           = 0;
     def->max           = 500;
-    def->mode          = comDevelop;
+    def->mode          = comExpertPlus;
     def->set_default_value(new ConfigOptionInt{0});
 
     def = this->add("printer_structure", coEnum);
@@ -4688,7 +4875,7 @@ void PrintConfigDef::init_fff_params()
     def->tooltip = L("Do not write the CONFIG_BLOCK (slicer configuration key/value pairs) into the G-code file. "
                    "This can help with printers whose firmware crashes when parsing these comment lines "
                    "(e.g. Anycubic go-klipper).\n\nNote: the G-code file will no longer contain slicer settings, "
-                   "so importing it back into OrcaSlicer will not restore the configuration.");
+                   "so importing it back into Uno Slicer will not restore the configuration.");
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionBool(false));
 
@@ -4976,7 +5163,7 @@ void PrintConfigDef::init_fff_params()
     def->category = L("Strength");
     def->tooltip = L("Connect an infill line to an internal perimeter with a short segment of an additional perimeter. "
                      "If expressed as percentage (example: 15%) it is calculated over infill extrusion width. "
-                     "Orca Slicer tries to connect two close infill lines to a short perimeter segment. If no such perimeter segment "
+                     "Uno Slicer tries to connect two close infill lines to a short perimeter segment. If no such perimeter segment "
                      "shorter than infill_anchor_max is found, the infill line is connected to a perimeter segment at just one side "
                      "and the length of the perimeter segment taken is limited to this parameter, but no longer than anchor_length_max.\n"
                      "Set this parameter to zero to disable anchoring perimeters connected to a single infill line.");
@@ -5004,7 +5191,7 @@ void PrintConfigDef::init_fff_params()
     def->category = L("Strength");
     def->tooltip = L("Connect an infill line to an internal perimeter with a short segment of an additional perimeter. "
                      "If expressed as percentage (example: 15%) it is calculated over infill extrusion width. "
-                     "Orca Slicer tries to connect two close infill lines to a short perimeter segment. If no such perimeter segment "
+                     "Uno Slicer tries to connect two close infill lines to a short perimeter segment. If no such perimeter segment "
                      "shorter than this parameter is found, the infill line is connected to a perimeter segment at just one side "
                      "and the length of the perimeter segment taken is limited to infill_anchor, but no longer than this parameter.\n"
                      "If set to 0, the old algorithm for infill connection will be used, it should create the same result as with 1000 & 0.");
@@ -5040,7 +5227,7 @@ void PrintConfigDef::init_fff_params()
     def->min = 0;
     def->max = 1000;
     def->max_literal = 10;
-    def->mode = comAdvanced;
+    def->mode = comBasic;
     def->set_default_value(new ConfigOptionFloatOrPercent(0., false));
 
     def = this->add("infill_wall_overlap", coPercent);
@@ -5268,6 +5455,103 @@ void PrintConfigDef::init_fff_params()
     def->max      = 100;
     def->mode     = comExpert;
     def->set_default_value(new ConfigOptionFloat(0));
+
+    def = this->add("use_nonplanar_layers", coBool);
+    def->label = L("Use nonplanar layers");
+    def->category = L("Quality");
+    def->tooltip = L("Generate nonplanar layers on top of the object. Top surfaces of the object are then printed at 50 mm/s at most.");
+    def->mode = comExpertPlus;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("nonplanar_layers_angle", coFloat);
+    def->label = L("Maximum nonplanar angle");
+    def->category = L("Quality");
+    def->tooltip = L("Maximum slope eligible for nonplanar top layers.");
+    def->sidetext = u8"°";	// degrees, don't need translation
+    def->min = 0;
+    // Upper limit of the tested hotend (user decision 2026-10-29).
+    def->max = 12;
+    def->mode = comExpertPlus;
+    // Bambu Lab A1 mini print test: 12 degrees (15 degrees rubs, 2026-10-23).
+    def->set_default_value(new ConfigOptionFloat(12.0));
+
+    def = this->add("nonplanar_layers_height", coFloat);
+    def->label = L("Maximum nonplanar height");
+    def->category = L("Quality");
+    def->tooltip = L("Maximum vertical span of an eligible nonplanar top surface.");
+    def->sidetext = L("mm");
+    def->min = 0;
+    // Upper limit of the tested hotend (user decision 2026-10-29).
+    def->max = 5;
+    def->mode = comExpertPlus;
+    // Bambu Lab A1 mini: 5 mm height span.
+    def->set_default_value(new ConfigOptionFloat(5.0));
+
+    def = this->add("set_nonplanar_top_surface_flow_ratio", coBool);
+    def->label = L("Set nonplanar top surface flow ratio");
+    def->category = L("Quality");
+    def->tooltip = L("Use a separate flow ratio for the top surface lines of the nonplanar top shell. "
+                     "Planar top surfaces keep the top surface flow ratio.");
+    def->mode = comExpertPlus;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("set_nonplanar_top_surface_direction", coBool);
+    def->label = L("Set nonplanar top surface direction");
+    def->category = L("Quality");
+    def->tooltip = L("Use a fixed line direction for the nonplanar top shell instead of the solid infill direction. "
+                     "The nonplanar shells below it alternate by 90 degrees.");
+    def->mode = comExpertPlus;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("nonplanar_top_surface_direction", coFloat);
+    def->label = L("Nonplanar top surface direction");
+    def->category = L("Quality");
+    def->tooltip = L("Line direction of the nonplanar top shell, in the same convention as the solid infill direction.");
+    def->sidetext = u8"°";	// degrees, don't need translation
+    def->min = 0;
+    def->max = 360;
+    def->mode = comExpertPlus;
+    def->set_default_value(new ConfigOptionFloat(45));
+
+    def = this->add("nonplanar_top_surface_flow_ratio", coFloat);
+    def->label = L("Nonplanar top surface flow ratio");
+    def->category = L("Quality");
+    def->tooltip = L("Flow ratio of the top surface lines of the nonplanar top shell, used instead of the top surface flow ratio. "
+                     "The actual flow is calculated by multiplying this value with the filament flow ratio, and if set, the object's flow ratio.");
+    def->min = 0;
+    def->max = 2;
+    def->mode = comExpertPlus;
+    def->set_default_value(new ConfigOptionFloat(1));
+
+    def = this->add("nonplanar_head_clearance_z", coFloat);
+    def->label = L("Head attachment clearance");
+    def->category = L("Quality");
+    def->tooltip = L("Height of the lowest attachment above the nozzle tip. Enter the clearance together with both head dimensions.");
+    def->sidetext = L("mm");
+    def->min = 0.;
+    def->max = 250.;
+    def->mode = comExpertPlus;
+    def->set_default_value(new ConfigOptionFloat(0.));
+
+    def = this->add("nonplanar_head_half_width", coFloat);
+    def->label = L("Head half-width in X");
+    def->category = L("Quality");
+    def->tooltip = L("Maximum distance from the nozzle center to either side of the attachment in X.");
+    def->sidetext = L("mm");
+    def->min = 0.;
+    def->max = 250.;
+    def->mode = comExpertPlus;
+    def->set_default_value(new ConfigOptionFloat(0.));
+
+    def = this->add("nonplanar_head_half_depth", coFloat);
+    def->label = L("Head half-depth in Y");
+    def->category = L("Quality");
+    def->tooltip = L("Maximum distance from the nozzle center to either side of the attachment in Y.");
+    def->sidetext = L("mm");
+    def->min = 0.;
+    def->max = 250.;
+    def->mode = comExpertPlus;
+    def->set_default_value(new ConfigOptionFloat(0.));
 
     def = this->add("zaa_enabled", coBool);
     def->label    = L("Z contouring enabled");
@@ -5772,7 +6056,7 @@ void PrintConfigDef::init_fff_params()
 
     def = this->add("host_type", coEnum);
     def->label = L("Host Type");
-    def->tooltip = L("Orca Slicer can upload G-code files to a printer host. This field must contain "
+    def->tooltip = L("Uno Slicer can upload G-code files to a printer host. This field must contain "
                    "the kind of the host.");
     def->enum_keys_map = &ConfigOptionEnum<PrintHostType>::get_enum_values();
     def->enum_values.push_back("prusalink");
@@ -5965,7 +6249,7 @@ void PrintConfigDef::init_fff_params()
     def->min = 0;
     def->max = 1000;
     def->max_literal = 10;
-    def->mode = comAdvanced;
+    def->mode = comBasic;
     def->set_default_value(new ConfigOptionFloatOrPercent(0., false));
 
     def = this->add("inner_wall_speed", coFloats);
@@ -5979,7 +6263,24 @@ void PrintConfigDef::init_fff_params()
     def->nullable = true;
     def->set_default_value(new ConfigOptionFloatsNullable{60});
 
+    def = this->add("minimum_hole_wall_loops", coInt);
+    def->label = L("Minimum walls around holes");
+    def->category = L("Strength");
+    def->tooltip = L("In the Classic wall generator, reinforce supported holes where extra walls fit. Zero uses the normal wall count.");
+    def->min = 0;
+    def->max = 20;
+    def->mode = comExpertPlus;
+    def->set_default_value(new ConfigOptionInt(0));
+
+    def = this->add("continuous_inner_walls", coBool);
+    def->label = L("Continuous inner walls");
+    def->category = L("Strength");
+    def->tooltip = L("In the Classic wall generator, connect compatible supported inner walls. This experimental setting preserves outer walls.");
+    def->mode = comExpertPlus;
+    def->set_default_value(new ConfigOptionBool(false));
+
     def = this->add("wall_loops", coInt);
+    def->mode = comBasic;
     def->label = L("Wall loops");
     def->category = L("Strength");
     def->tooltip = L("This is the number of walls per layer.");
@@ -6001,7 +6302,7 @@ void PrintConfigDef::init_fff_params()
     def->tooltip = L("If you want to process the output G-code through custom scripts, "
                    "just list their absolute paths here. Separate multiple scripts with a semicolon. "
                    "Scripts will be passed the absolute path to the G-code file as the first argument, "
-                   "and they can access the Orca Slicer config settings by reading environment variables.");
+                   "and they can access the Uno Slicer config settings by reading environment variables.");
     def->gui_flags = "serialized";
     def->multiline = true;
     def->full_width = true;
@@ -6536,7 +6837,7 @@ void PrintConfigDef::init_fff_params()
     def->enum_labels.push_back(L("Aligned back"));
     def->enum_labels.push_back(L("Back"));
     def->enum_labels.push_back(L("Random"));
-    def->mode = comSimple;
+    def->mode = comBasic;
     def->set_default_value(new ConfigOptionEnum<SeamPosition>(spAligned));
 
     def = this->add("staggered_inner_seams", coBool);
@@ -6546,6 +6847,15 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionBool(false));
     
+    def = this->add("seam_notch_depth", coFloat);
+    def->label = L("Seam recess on round walls");
+    def->category = L("Quality");
+    def->sidetext = L("mm");
+    def->tooltip = L("Recess the seam into the material on round exterior walls and holes. The depth is limited to one quarter of the line width. Zero keeps the normal seam.");
+    def->min = 0;
+    def->mode = comExpertPlus;
+    def->set_default_value(new ConfigOptionFloat(0.));
+
     def = this->add("seam_gap", coFloatOrPercent);
     def->label = L("Seam gap");
     def->category = L("Quality");
@@ -6555,6 +6865,51 @@ void PrintConfigDef::init_fff_params()
     def->min = 0;
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionFloatOrPercent(10,true));
+
+    const auto add_coasting_option = [this](const char *key, ConfigOptionType type, const char *label, const char *tooltip) {
+        auto *option = this->add(key, type);
+        option->label = label;
+        option->category = L("Quality");
+        option->tooltip = tooltip;
+        option->mode = comExpertPlus;
+        return option;
+    };
+    add_coasting_option("coasting_enabled", coBool, L("Intelligent coasting"),
+        L("Use residual nozzle pressure to finish eligible paths. Pressure Advance can increase the risk of underextrusion when combined with coasting."))
+        ->set_default_value(new ConfigOptionBool(false));
+
+    def = add_coasting_option("coasting_volume", coFloat, L("Coasting volume"), L("Volume to leave for residual nozzle pressure at the end of an eligible path."));
+    def->min = 0;
+    def->sidetext = L(u8"mm³");
+    def->set_default_value(new ConfigOptionFloat(0.064));
+
+    def = add_coasting_option("coasting_minimum_volume", coFloat, L("Minimum extrusion volume for coasting"), L("Paths with less commanded volume than this are printed normally."));
+    def->min = 0;
+    def->sidetext = L(u8"mm³");
+    def->set_default_value(new ConfigOptionFloat(0.8));
+
+    def = add_coasting_option("coasting_maximum_distance", coFloat, L("Maximum coasting distance"), L("Maximum length of the final movement without commanded extrusion."));
+    def->min = 0;
+    def->sidetext = L("mm");
+    def->set_default_value(new ConfigOptionFloat(1.0));
+
+    def = add_coasting_option("coasting_speed", coPercent, L("Coasting speed"), L("Percentage of the path's printing speed used for the final movement."));
+    def->min = 1;
+    def->max = 100;
+    def->set_default_value(new ConfigOptionPercent(90.));
+
+    add_coasting_option("coasting_outer_walls", coBool, L("Coast on outer walls"), L("Apply coasting at the end of eligible outer walls."))
+        ->set_default_value(new ConfigOptionBool(true));
+    add_coasting_option("coasting_inner_walls", coBool, L("Coast on inner walls"), L("Apply coasting at the end of eligible inner walls."))
+        ->set_default_value(new ConfigOptionBool(false));
+    add_coasting_option("coasting_infill", coBool, L("Coast on sparse infill"), L("Apply coasting at the end of eligible sparse infill paths."))
+        ->set_default_value(new ConfigOptionBool(false));
+    add_coasting_option("coasting_before_retraction_only", coBool, L("Coast only before a retraction"),
+        L("Apply coasting when the next known movement requires a retraction. Unknown transitions keep their normal extrusion."))
+        ->set_default_value(new ConfigOptionBool(false));
+    add_coasting_option("coasting_adaptive", coBool, L("Flow-adaptive coasting (experimental)"),
+        L("Reduce coasting volume when the path's volumetric flow is below the filament limit."))
+        ->set_default_value(new ConfigOptionBool(false));
 
     def = this->add("seam_slope_type", coEnum);
     def->label = L("Scarf joint seam (beta)");
@@ -6878,7 +7233,7 @@ void PrintConfigDef::init_fff_params()
     def->min = 0;
     def->max = 1000;
     def->max_literal = 10;
-    def->mode = comAdvanced;
+    def->mode = comBasic;
     def->set_default_value(new ConfigOptionFloatOrPercent(0., false));
 
     def = this->add("internal_solid_infill_speed", coFloats);
@@ -7328,6 +7683,7 @@ void PrintConfigDef::init_fff_params()
     def->set_default_value(new ConfigOptionFloat(0));
     
     def = this->add("enable_support", coBool);
+    def->mode = comBasic;
     //BBS: remove material behind support
     def->label = L("Enable support");
     def->category = L("Support");
@@ -7348,7 +7704,7 @@ void PrintConfigDef::init_fff_params()
     def->enum_labels.push_back(L("Tree (auto)"));
     def->enum_labels.push_back(L("Normal (manual)"));
     def->enum_labels.push_back(L("Tree (manual)"));
-    def->mode = comSimple;
+    def->mode = comBasic;
     def->set_default_value(new ConfigOptionEnum<SupportType>(stNormalAuto));
 
     def = this->add("support_object_xy_distance", coFloat);
@@ -7474,7 +7830,7 @@ void PrintConfigDef::init_fff_params()
     def->min = 0;
     def->max = 1000;
     def->max_literal = 10;
-    def->mode = comAdvanced;
+    def->mode = comBasic;
     def->set_default_value(new ConfigOptionFloatOrPercent(0., false));
 
     def = this->add("support_interface_loop_pattern", coBool);
@@ -8076,6 +8432,7 @@ void PrintConfigDef::init_fff_params()
     def->set_default_value(new ConfigOptionInts{0});
 
     def = this->add("nozzle_temperature", coInts);
+    def->mode = comBasic;
     def->label = L("Other layers");
     def->tooltip = L("Nozzle temperature after the first layer");
     def->sidetext = L(u8"\u2103" /* °C */);	// degrees Celsius, CIS languages need translation
@@ -8148,7 +8505,7 @@ void PrintConfigDef::init_fff_params()
     def->min = 0;
     def->max = 1000;
     def->max_literal = 10;
-    def->mode = comAdvanced;
+    def->mode = comBasic;
     def->set_default_value(new ConfigOptionFloatOrPercent(0., false));
 
     def = this->add("top_surface_speed", coFloats);
@@ -8162,6 +8519,7 @@ void PrintConfigDef::init_fff_params()
     def->set_default_value(new ConfigOptionFloatsNullable{100});
 
     def = this->add("top_shell_layers", coInt);
+    def->mode = comBasic;
     def->label = L("Top shell layers");
     def->category = L("Strength");
     def->sidetext = L("layers"); // ORCA add side text
@@ -8649,10 +9007,22 @@ void PrintConfigDef::init_fff_params()
     def->enum_keys_map = &ConfigOptionEnum<PerimeterGeneratorType>::get_enum_values();
     def->enum_values.push_back("classic");
     def->enum_values.push_back("arachne");
+    def->enum_values.push_back("box_letter");
     def->enum_labels.push_back(L("Classic"));
     def->enum_labels.push_back(L("Arachne"));
+    def->enum_labels.push_back(L("Box letter"));
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionEnum<PerimeterGeneratorType>(PerimeterGeneratorType::Arachne));
+
+    def = this->add("box_letter_direction", coEnum);
+    def->label = L("Box letter printing direction");
+    def->category = L("Quality");
+    def->tooltip = L("Print the walls in order across the rim of a hollow letter. On compatible rims, the line width is adjusted slightly to fit the requested number of walls. Other areas use the Classic generator.");
+    def->enum_keys_map = &ConfigOptionEnum<BoxLetterDirection>::get_enum_values();
+    def->enum_values = {"outside_in", "inside_out"};
+    def->enum_labels = {L("Outside to inside"), L("Inside to outside")};
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionEnum<BoxLetterDirection>(BoxLetterDirection::OutsideIn));
 
     def = this->add("wall_transition_length", coPercent);
     def->label = L("Wall transition length");
@@ -12615,6 +12985,7 @@ std::map<std::string, std::string> validate(const FullPrintConfig &cfg, bool und
             "top_surface_line_width",
             "support_line_width",
             "initial_layer_line_width",
+            "initial_layer_infill_line_width",
             "skin_infill_line_width",
             "skeleton_infill_line_width"};
         for (size_t i = 0; i < sizeof(widths) / sizeof(widths[i]); ++ i) {
@@ -13069,8 +13440,8 @@ CLIMiscConfigDef::CLIMiscConfigDef()
 
     def = this->add("config_compatibility", coEnum);
     def->label = L("Forward-compatibility rule when loading configurations from config files and project files (3MF, AMF).");
-    def->tooltip = L("This version of OrcaSlicer may not understand configurations produced by the newest OrcaSlicer versions. "
-                     "For example, newer OrcaSlicer may extend the list of supported firmware flavors. One may decide to "
+    def->tooltip = L("This version of Uno Slicer may not understand configurations produced by the newest Uno Slicer versions. "
+                     "For example, newer Uno Slicer may extend the list of supported firmware flavors. One may decide to "
                      "bail out or to substitute an unknown value with a default silently or verbosely.");
     def->enum_keys_map = &ConfigOptionEnum<ForwardCompatibilitySubstitutionRule>::get_enum_values();
     def->enum_values.push_back("disable");
@@ -13145,8 +13516,8 @@ CLIMiscConfigDef::CLIMiscConfigDef()
 
     def = this->add("single_instance", coBool);
     def->label = L("Single instance mode");
-    def->tooltip = L("If enabled, the command line arguments are sent to an existing instance of GUI OrcaSlicer, "
-                     "or an existing OrcaSlicer window is activated. "
+    def->tooltip = L("If enabled, the command line arguments are sent to an existing instance of GUI Uno Slicer, "
+                     "or an existing Uno Slicer window is activated. "
                      "Overrides the \"single_instance\" configuration value from application preferences.");*/
 
 /*
@@ -13309,12 +13680,12 @@ ReadWriteSlicingStatesConfigDef::ReadWriteSlicingStatesConfigDef()
     def = this->add("position", coFloats);
     def->label = L("Position");
     def->tooltip = L("Position of the extruder at the beginning of the custom G-code block. If the custom G-code travels somewhere else, "
-                     "it should write to this variable so OrcaSlicer knows where it travels from when it gets control back.");
+                     "it should write to this variable so Uno Slicer knows where it travels from when it gets control back.");
 
     def = this->add("e_retracted", coFloats);
     def->label = L("Retraction");
     def->tooltip = L("Retraction state at the beginning of the custom G-code block. If the custom G-code moves the extruder axis, "
-                     "it should write to this variable so OrcaSlicer de-retracts correctly when it gets control back.");
+                     "it should write to this variable so Uno Slicer de-retracts correctly when it gets control back.");
 
     def = this->add("e_restart_extra", coFloats);
     def->label = L("Extra de-retraction");

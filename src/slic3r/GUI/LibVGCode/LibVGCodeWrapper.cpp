@@ -170,6 +170,8 @@ EMoveType convert(Slic3r::EMoveType type)
     case Slic3r::EMoveType::Custom_GCode: { return EMoveType::CustomGCode; }
     case Slic3r::EMoveType::Travel:       { return EMoveType::Travel; }
     case Slic3r::EMoveType::Wipe:         { return EMoveType::Wipe; }
+    case Slic3r::EMoveType::Coast:        { return EMoveType::Coast; }
+    case Slic3r::EMoveType::CombedTravel: { return EMoveType::CombedTravel; }
     case Slic3r::EMoveType::Extrude:      { return EMoveType::Extrude; }
     default:                              { return EMoveType::COUNT; }
     }
@@ -228,7 +230,9 @@ static bool starts_path(const Slic3r::GCodeProcessorResult::MoveVertex& prev,
                         const Slic3r::GCodeProcessorResult::MoveVertex& curr, bool first_move)
 {
     const EOptionType option_type = move_type_to_option(convert(curr.type));
-    if (option_type != EOptionType::COUNT && option_type != EOptionType::Travels && option_type != EOptionType::Wipes)
+    if (option_type != EOptionType::COUNT && option_type != EOptionType::Travels &&
+        option_type != EOptionType::Wipes && option_type != EOptionType::Coasting &&
+        option_type != EOptionType::CombedTravels)
         return false;
     return first_move || prev.type != curr.type || prev.extrusion_role != curr.extrusion_role
         // ORCA: Split the path when a preview value changes.

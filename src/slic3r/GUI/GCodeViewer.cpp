@@ -390,6 +390,8 @@ static std::string to_string(libvgcode::EMoveType type)
     case libvgcode::EMoveType::CustomGCode: { return _u8L("Custom G-code"); }
     case libvgcode::EMoveType::Travel:      { return _u8L("Travel"); }
     case libvgcode::EMoveType::Wipe:        { return _u8L("Wipe"); }
+    case libvgcode::EMoveType::Coast:       { return _u8L("Coasting"); }
+    case libvgcode::EMoveType::CombedTravel: { return _u8L("Combed travel without retraction"); }
     case libvgcode::EMoveType::Extrude:     { return _u8L("Extrude"); }
     default:                                { return _u8L("Unknown"); }
     }
@@ -1346,6 +1348,8 @@ void GCodeViewer::update_by_mode(ConfigOptionMode mode)
     options_items.push_back(EMoveType::Retract);
     options_items.push_back(EMoveType::Unretract);
     options_items.push_back(EMoveType::Wipe);
+    options_items.push_back(EMoveType::Coast);
+    options_items.push_back(EMoveType::CombedTravel);
     //if (mode == ConfigOptionMode::comDevelop) {
     //    options_items.push_back(EMoveType::Tool_change);
     //}
@@ -2457,6 +2461,8 @@ size_t GCodeViewer::shadow_casters_signature() const
         boost::hash_combine(hash, m_viewer.is_extrusion_role_visible(libvgcode::EGCodeExtrusionRole(i)));
     boost::hash_combine(hash, m_viewer.is_option_visible(libvgcode::EOptionType::Travels));
     boost::hash_combine(hash, m_viewer.is_option_visible(libvgcode::EOptionType::Wipes));
+    boost::hash_combine(hash, m_viewer.is_option_visible(libvgcode::EOptionType::Coasting));
+    boost::hash_combine(hash, m_viewer.is_option_visible(libvgcode::EOptionType::CombedTravels));
     for (float value : m_clipping_plane)
         boost::hash_combine(hash, value);
     return hash;
@@ -4729,6 +4735,7 @@ void GCodeViewer::render_legend(float &legend_height, int canvas_width, int canv
             case libvgcode::EOptionType::Unretractions: { move_type = libvgcode::EMoveType::Unretract; break; }
             case libvgcode::EOptionType::Seams:         { move_type = libvgcode::EMoveType::Seam; break; }
             case libvgcode::EOptionType::ToolChanges:   { move_type = libvgcode::EMoveType::ToolChange; break; }
+            case libvgcode::EOptionType::Coasting:      { move_type = libvgcode::EMoveType::Coast; break; }
             default:                                    { has_move_type = false; break; }
             }
 
@@ -4742,7 +4749,9 @@ void GCodeViewer::render_legend(float &legend_height, int canvas_width, int canv
                 time = m_print_statistics.total_filament_load_time + m_print_statistics.total_filament_unload_time + m_print_statistics.total_tool_change_time;
             }
             const std::string time_text = full_layout && time > 0.0f ? short_time(get_time_dhms(time)) : "";
-            const std::string percent_text = full_layout && total_estimated_time > 0.0f ? format_percent(time / total_estimated_time) : "";
+            const bool show_percent = full_layout && total_estimated_time > 0.0f &&
+                (option_type != libvgcode::EOptionType::Coasting || time > 0.0f);
+            const std::string percent_text = show_percent ? format_percent(time / total_estimated_time) : "";
             const float seam_distance = m_print_statistics.total_seam_gap_distance + m_print_statistics.total_seam_scarf_distance;
             const float distance = (option_type == libvgcode::EOptionType::Seams && seam_distance > 0.0f) ? seam_distance : m_move_type_distances[move_type_idx];
             const std::string distance_text = full_layout && (option_type == libvgcode::EOptionType::Wipes || option_type == libvgcode::EOptionType::Retractions || option_type == libvgcode::EOptionType::Unretractions || option_type == libvgcode::EOptionType::Seams)
@@ -4794,6 +4803,15 @@ void GCodeViewer::render_legend(float &legend_height, int canvas_width, int canv
             const auto option_values = option_stats(type);
             append_option_item_with_type(type, libvgcode::convert(m_viewer.get_option_color(libvgcode::EOptionType::ToolChanges)), _u8L("Filament changes"), visible,
                 option_values[0], option_values[1], option_values[2], option_values[3]);
+        }
+        else if (type == libvgcode::EOptionType::CombedTravels) {
+            append_option_item_with_type(type, libvgcode::convert(m_viewer.get_option_color(type)),
+                                         _u8L("Combed travel without retraction"), visible, "", "", "", "");
+        }
+        else if (type == libvgcode::EOptionType::Coasting) {
+            const auto option_values = option_stats(type);
+            append_option_item_with_type(type, libvgcode::convert(m_viewer.get_option_color(type)), _u8L("Coasting"),
+                                         visible, option_values[0], option_values[1], "", "");
         }
         else if (type == libvgcode::EOptionType::Wipes) {
             const auto option_values = option_stats(type);

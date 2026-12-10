@@ -974,9 +974,7 @@ struct Sidebar::priv
     StaticBox* m_panel_printer_title = nullptr;
     wxPanel*   m_panel_printer_separator = nullptr;
     ScalableButton* m_printer_icon = nullptr;
-    ScalableButton* m_printer_connect = nullptr;
     ScalableButton* m_printer_bbl_sync = nullptr;
-    ScalableButton* m_printer_setting = nullptr;
     wxStaticText *  m_text_printer_settings = nullptr;
     wxPanel* m_panel_printer_content = nullptr;
     // Filament Track Switch status overlay: an icon floated over the left/single extruder AMS area,
@@ -1101,7 +1099,6 @@ void Sidebar::priv::layout_printer(bool isBBL, bool isDual)
     }
 
     //btn_connect_printer->Show(!isBBL);
-    m_printer_connect->Show(!isBBL);
     //btn_sync_printer->Show(isBBL);
     m_printer_bbl_sync->Show(isBBL);
 
@@ -1145,7 +1142,7 @@ void Sidebar::priv::layout_printer(bool isBBL, bool isDual)
     if (m_panel_printer_content){
         bool isShown = m_panel_printer_content->IsShown();
         if(!isShown && m_text_printer_settings){
-            m_text_printer_settings->SetLabel(_L("Printer")); // ensure title returns to default state
+            m_text_printer_settings->SetLabel(_L_CONTEXT("Printer settings", "Sidebar heading"));
             m_panel_printer_content->Show();
         }
     }
@@ -2809,6 +2806,20 @@ Sidebar::Sidebar(Plater *parent)
     auto* scrolled_sizer = m_scrolled_sizer = new wxBoxSizer(wxVERTICAL);
     p->scrolled->SetSizer(scrolled_sizer);
 
+    const auto add_settings_card = [this, scrolled_sizer](int proportion) {
+        auto* card = new StaticBox(p->scrolled);
+        card->SetCornerRadius(FromDIP(7));
+        card->SetBorderColor(wxColour("#24649D"));
+        card->SetBorderWidth(FromDIP(2));
+        card->SetBackgroundColor(wxColour(*wxWHITE));
+        auto* frame = new wxBoxSizer(wxVERTICAL);
+        auto* content = new wxBoxSizer(wxVERTICAL);
+        frame->Add(content, 1, wxEXPAND | wxALL, FromDIP(3));
+        card->SetSizer(frame);
+        scrolled_sizer->Add(card, proportion, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(5));
+        return std::make_pair(card, content);
+    };
+
     wxColour title_bg = wxColour(248, 248, 248);
     wxColour inactive_text = wxColour(86, 86, 86);
     wxColour active_text = wxColour(0, 0, 0);
@@ -2820,27 +2831,20 @@ Sidebar::Sidebar(Plater *parent)
 
     // add printer
     {
+        auto [printer_card, printer_sizer] = add_settings_card(0);
         /***************** 1. create printer title bar    **************/
         // 1.1 create title bar resources
-        p->m_panel_printer_title = new StaticBox(p->scrolled, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxTAB_TRAVERSAL | wxBORDER_NONE);
+        p->m_panel_printer_title = new StaticBox(printer_card, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxTAB_TRAVERSAL | wxBORDER_NONE);
         p->m_panel_printer_title->SetBackgroundColor(title_bg);
         p->m_panel_printer_title->SetBackgroundColor2(0xF1F1F1);
 
         p->m_printer_icon = new ScalableButton(p->m_panel_printer_title, wxID_ANY, "printer");
-        p->m_text_printer_settings = new Label(p->m_panel_printer_title, _L("Printer"), LB_PROPAGATE_MOUSE_EVENT | wxST_ELLIPSIZE_END);
+        p->m_text_printer_settings = new Label(p->m_panel_printer_title, _L_CONTEXT("Printer settings", "Sidebar heading"), LB_PROPAGATE_MOUSE_EVENT | wxST_ELLIPSIZE_END);
 
         p->m_printer_icon->Bind(wxEVT_BUTTON, [](wxCommandEvent& e) {
             //auto wizard_t = new ConfigWizard(wxGetApp().mainframe);
             //wizard_t->run(RunReason::RR_USER, StartPage::SP_CUSTOM);
             });
-
-        // ORCA use connect button on titlebar
-        p->m_printer_connect = new ScalableButton(p->m_panel_printer_title, wxID_ANY, "monitor_signal_strong");
-        p->m_printer_connect->SetToolTip(_L("Connection"));
-        p->m_printer_connect->Bind(wxEVT_BUTTON, [this](wxCommandEvent &e) {
-            PhysicalPrinterDialog dlg(this->GetParent());
-            dlg.ShowModal();
-        });
 
         // ORCA use sync button on titlebar
         p->m_printer_bbl_sync = new ScalableButton(p->m_panel_printer_title, wxID_ANY, "printer_sync_not");
@@ -2849,22 +2853,12 @@ Sidebar::Sidebar(Plater *parent)
             deal_btn_sync();
         });
 
-        p->m_printer_setting = new ScalableButton(p->m_panel_printer_title, wxID_ANY, "settings");
-        p->m_printer_setting->Bind(wxEVT_BUTTON, [](wxCommandEvent &e) {
-            // p->editing_filament = -1;
-            // wxGetApp().params_dialog()->Popup();
-            // wxGetApp().get_tab(Preset::TYPE_FILAMENT)->restore_last_select_item();
-            wxGetApp().run_wizard(RunReason::RR_USER, StartPage::SP_PRINTERS);
-            });
-
         wxBoxSizer* h_sizer_title = new wxBoxSizer(wxHORIZONTAL);
         h_sizer_title->Add(p->m_printer_icon, 0, wxALIGN_CENTRE | wxLEFT, FromDIP(SidebarProps::TitlebarMargin()));
         h_sizer_title->AddSpacer(FromDIP(SidebarProps::ElementSpacing()));
         h_sizer_title->Add(p->m_text_printer_settings, 1, wxALIGN_CENTER | wxRIGHT, FromDIP(SidebarProps::WideSpacing()));
         //h_sizer_title->AddStretchSpacer();
-        h_sizer_title->Add(p->m_printer_connect , 0, wxALIGN_CENTER | wxRIGHT, FromDIP(SidebarProps::WideSpacing())); // used larger margin to prevent accidental clicks
         h_sizer_title->Add(p->m_printer_bbl_sync, 0, wxALIGN_CENTER | wxRIGHT, FromDIP(SidebarProps::WideSpacing())); // used larger margin to prevent accidental clicks
-        h_sizer_title->Add(p->m_printer_setting, 0, wxALIGN_CENTER);
         h_sizer_title->AddSpacer(FromDIP(SidebarProps::TitlebarMargin()));
         h_sizer_title->SetMinSize(-1, 3 * em);
 
@@ -2874,14 +2868,16 @@ Sidebar::Sidebar(Plater *parent)
         // 1.2 Add spliters around title bar
 
         // add printer title
-        scrolled_sizer->Add(p->m_panel_printer_title, 0, wxEXPAND | wxALL, 0);
+        printer_sizer->Add(p->m_panel_printer_title, 0, wxEXPAND);
         // ORCA Bind with LEFT_DOWN, since closing a dialog over the title bar can send it a stray LEFT_UP
         auto toggle_printer_section = ([this] (wxMouseEvent & e) {
             if (!p || !p->combo_printer || !p->m_text_printer_settings || !p->m_panel_printer_content || !m_scrolled_sizer)
                 return;
             // ORCA Show printer name on title when its folded to inform user without expanding it again
             bool     isShown = p->m_panel_printer_content->IsShown();
-            wxString title   = _L("Printer") + wxString(!isShown ? "" : ("  |  " + p->combo_printer->GetValue()));
+            wxString title = _L_CONTEXT("Printer settings", "Sidebar heading");
+            if (isShown)
+                title += "  |  " + p->combo_printer->GetValue();
             p->m_text_printer_settings->SetLabel(title);
             p->m_panel_printer_content->Show(!isShown);
             p->m_panel_printer_separator->Show(isShown);
@@ -2890,13 +2886,13 @@ Sidebar::Sidebar(Plater *parent)
         p->m_panel_printer_title->Bind(wxEVT_LEFT_DOWN  , toggle_printer_section);
         p->m_panel_printer_title->Bind(wxEVT_LEFT_DCLICK, toggle_printer_section);
         // ORCA add bottom border for seperation wile sections folded
-        p->m_panel_printer_separator = new wxPanel(p->scrolled, wxID_ANY, wxDefaultPosition, wxSize(-1, FromDIP(2))); // ORCA staticline class not works without string
+        p->m_panel_printer_separator = new wxPanel(printer_card, wxID_ANY, wxDefaultPosition, wxSize(-1, FromDIP(2)));
         p->m_panel_printer_separator->SetBackgroundColour("#FFFFFF");
-        scrolled_sizer->Add(p->m_panel_printer_separator, 0, wxEXPAND);
+        printer_sizer->Add(p->m_panel_printer_separator, 0, wxEXPAND);
 
         /*************************** 2. add printer content ************************/
 
-        p->m_panel_printer_content = new wxPanel(p->scrolled, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxTAB_TRAVERSAL);
+        p->m_panel_printer_content = new wxPanel(printer_card, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxTAB_TRAVERSAL);
         p->m_panel_printer_content->SetBackgroundColour(wxColour(255, 255, 255));
 
         struct PanelColors {
@@ -3251,14 +3247,15 @@ Sidebar::Sidebar(Plater *parent)
         p->layout_printer(true, true);
         p->m_panel_printer_content->SetSizer(p->vsizer_printer);
         p->m_panel_printer_content->Layout();
-        scrolled_sizer->Add(p->m_panel_printer_content, 0, wxEXPAND, 0);
+        printer_sizer->Add(p->m_panel_printer_content, 0, wxEXPAND);
     }
 
     {
+    auto [filament_card, filament_sizer] = add_settings_card(0);
 
     // Orca: Sidebar - Filament titlebar UI
     // add filament title
-    p->m_panel_filament_title = new StaticBox(p->scrolled, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxTAB_TRAVERSAL | wxBORDER_NONE);
+    p->m_panel_filament_title = new StaticBox(filament_card, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxTAB_TRAVERSAL | wxBORDER_NONE);
     p->m_panel_filament_title->SetBackgroundColor(title_bg);
     p->m_panel_filament_title->SetBackgroundColor2(0xF1F1F1);
     // ORCA Bind with LEFT_DOWN, since closing a dialog over the title bar can send it a stray LEFT_UP
@@ -3287,7 +3284,7 @@ Sidebar::Sidebar(Plater *parent)
     wxBoxSizer* bSizer39;
     bSizer39 = new wxBoxSizer( wxHORIZONTAL );
     p->m_filament_icon = new ScalableButton(p->m_panel_filament_title, wxID_ANY, "filament");
-    p->m_staticText_filament_settings = new Label(p->m_panel_filament_title, _L("Project Filaments"), LB_PROPAGATE_MOUSE_EVENT);
+    p->m_staticText_filament_settings = new Label(p->m_panel_filament_title, _L_CONTEXT("Filament settings", "Sidebar heading"), LB_PROPAGATE_MOUSE_EVENT);
     bSizer39->Add(p->m_filament_icon, 0, wxALIGN_CENTER | wxLEFT, FromDIP(SidebarProps::TitlebarMargin()));
     bSizer39->Add(p->m_staticText_filament_settings, 0, wxALIGN_CENTER | wxLEFT | wxRIGHT, FromDIP(SidebarProps::ElementSpacing()));
     bSizer39->SetMinSize(-1, FromDIP(30));
@@ -3298,11 +3295,11 @@ Sidebar::Sidebar(Plater *parent)
 
     p->m_panel_filament_title->SetSizer( bSizer39 );
     p->m_panel_filament_title->Layout();
-    scrolled_sizer->Add(p->m_panel_filament_title, 0, wxEXPAND | wxALL, 0);
+    filament_sizer->Add(p->m_panel_filament_title, 0, wxEXPAND);
     // ORCA add bottom border for seperation wile sections folded
-    p->m_panel_filament_separator = new wxPanel(p->scrolled, wxID_ANY, wxDefaultPosition, wxSize(-1, FromDIP(2))); // ORCA staticline class not works without string
+    p->m_panel_filament_separator = new wxPanel(filament_card, wxID_ANY, wxDefaultPosition, wxSize(-1, FromDIP(2)));
     p->m_panel_filament_separator->SetBackgroundColour("#FFFFFF");
-    scrolled_sizer->Add(p->m_panel_filament_separator, 0, wxEXPAND);
+    filament_sizer->Add(p->m_panel_filament_separator, 0, wxEXPAND);
 
     bSizer39->AddStretchSpacer(1);
 
@@ -3392,7 +3389,7 @@ Sidebar::Sidebar(Plater *parent)
     bSizer39->AddSpacer(FromDIP(SidebarProps::TitlebarMargin()));
 
     // ---- Wrapper panel for collapse/expand of all filament content ----
-    p->m_filament_area_wrapper = new wxPanel(p->scrolled, wxID_ANY);
+    p->m_filament_area_wrapper = new wxPanel(filament_card, wxID_ANY);
     p->m_filament_area_wrapper->SetBackgroundColour(*wxWHITE);
     auto* wrapper_sizer = new wxBoxSizer(wxVERTICAL);
 
@@ -3549,29 +3546,27 @@ Sidebar::Sidebar(Plater *parent)
 
     p->m_filament_area_wrapper->SetSizer(wrapper_sizer);
     p->m_filament_area_wrapper->Layout();
-    scrolled_sizer->Add(p->m_filament_area_wrapper, 0, wxEXPAND | wxTOP | wxBOTTOM, FromDIP(SidebarProps::ContentMarginV())); // ORCA use vertical margin on parent otherwise it shows scrollbar even on 1 filament
+    filament_sizer->Add(p->m_filament_area_wrapper, 0, wxEXPAND | wxTOP | wxBOTTOM, FromDIP(SidebarProps::ContentMarginV()));
     // ---- End filament area ----
     }
 
+    auto [print_card, print_sizer] = add_settings_card(1);
     {
     //add project title
     auto params_panel = ((MainFrame*)parent->GetParent())->m_param_panel;
     if (params_panel) {
-        params_panel->get_top_panel()->Reparent(p->scrolled);
-        auto spliter_1 = new ::StaticLine(p->scrolled);
-        spliter_1->SetLineColour("#A6A9AA");
-        scrolled_sizer->Add(spliter_1, 0, wxEXPAND);
-        scrolled_sizer->Add(params_panel->get_top_panel(), 0, wxEXPAND);
-        auto spliter_2 = new ::StaticLine(p->scrolled);
+        params_panel->get_top_panel()->Reparent(print_card);
+        print_sizer->Add(params_panel->get_top_panel(), 0, wxEXPAND);
+        auto spliter_2 = new ::StaticLine(print_card);
         spliter_2->SetLineColour("#CECECE");
-        scrolled_sizer->Add(spliter_2, 0, wxEXPAND);
+        print_sizer->Add(spliter_2, 0, wxEXPAND);
     }
 
     //add project content
     p->sizer_params = new wxBoxSizer(wxVERTICAL);
 
     // ORCA: Update search box to modern style
-    p->m_search_bar = new StaticBox(p->scrolled);
+    p->m_search_bar = new StaticBox(print_card);
     p->m_search_bar->SetCornerRadius(0);
     p->m_search_bar->SetBorderColor(wxColour("#CECECE"));
 
@@ -3608,7 +3603,7 @@ Sidebar::Sidebar(Plater *parent)
     p->m_search_bar->Layout();
     search_sizer->Fit(p->m_search_bar);
 
-    p->m_object_list = new ObjectList(p->scrolled);
+    p->m_object_list = new ObjectList(print_card);
     p->m_object_list->SetBackgroundColour(*wxWHITE);
     p->m_object_list->Bind(wxCUSTOMEVT_EXIT_SEARCH, [this](wxCommandEvent&) {
 #ifdef __WXGTK__
@@ -3620,11 +3615,11 @@ Sidebar::Sidebar(Plater *parent)
 
     p->sizer_params->Add(p->m_search_bar, 0, wxALL | wxEXPAND, 0);
     p->sizer_params->Add(p->m_object_list, 1, wxEXPAND | wxTOP, 0);
-    scrolled_sizer->Add(p->sizer_params, 2, wxEXPAND | wxLEFT, 0);
+    print_sizer->Add(p->sizer_params, 2, wxEXPAND);
     p->m_object_list->Hide();
     p->m_search_bar->Hide();
     // Frequently Object Settings
-    p->object_settings = new ObjectSettings(p->scrolled);
+    p->object_settings = new ObjectSettings(print_card);
 
     p->dia = new Search::SearchObjectDialog(p->m_object_list, p->scrolled->GetParent(), p->m_search_item);
 #if !NEW_OBJECT_SETTING
@@ -3632,13 +3627,13 @@ Sidebar::Sidebar(Plater *parent)
     p->sizer_params->Add(p->object_settings->get_sizer(), 0, wxEXPAND | wxTOP, 5 * em / 10);
 #else
     if (params_panel) {
-        params_panel->Reparent(p->scrolled);
-        scrolled_sizer->Add(params_panel, 3, wxEXPAND);
+        params_panel->Reparent(print_card);
+        print_sizer->Add(params_panel, 3, wxEXPAND);
     }
 #endif
     }
 
-    p->object_layers = new ObjectLayers(p->scrolled);
+    p->object_layers = new ObjectLayers(print_card);
     p->object_layers->Hide();
     p->sizer_params->Add(p->object_layers->get_sizer(), 0, wxEXPAND | wxTOP, 0);
 
@@ -3816,7 +3811,6 @@ void Sidebar::update_all_preset_comboboxes()
     if (preset_bundle.use_bbl_network()) {
         //only show connection button for not-BBL printer
         //p->btn_connect_printer->Hide();
-        p->m_printer_connect->Hide();
         //only show sync-ams button for BBL printer
         p->m_bpButton_ams_filament->Show();
         //update print button default value for bbl or third-party printer
@@ -3824,7 +3818,6 @@ void Sidebar::update_all_preset_comboboxes()
     } else {
         //p->btn_connect_printer->Show();
         // ORCA: hide the physical-printer connection button when printer agents are enabled
-        p->m_printer_connect->Show(!use_printer_agents);
 
         // ORCA: show/hide sync-ams button based on filament sync mode
         auto agent = wxGetApp().getAgent();
@@ -3862,10 +3855,10 @@ void Sidebar::update_all_preset_comboboxes()
     }
 
     if (cfg.opt_bool("pellet_modded_printer")) {
-		p->m_staticText_filament_settings->SetLabel(_L("Pellets"));
+		p->m_staticText_filament_settings->SetLabel(_L_CONTEXT("Pellet settings", "Sidebar heading"));
         p->m_filament_icon->SetBitmap_("pellets");
     } else {
-		p->m_staticText_filament_settings->SetLabel(_L("Filament"));
+		p->m_staticText_filament_settings->SetLabel(_L_CONTEXT("Filament settings", "Sidebar heading"));
         p->m_filament_icon->SetBitmap_("filament");
     }
 
@@ -5498,10 +5491,8 @@ void Sidebar::msw_rescale()
     p->m_panel_filament_title->GetSizer()
         ->SetMinSize(-1, 3 * wxGetApp().em_unit());
     p->m_printer_icon->msw_rescale();
-    p->m_printer_connect->msw_rescale();
     p->m_printer_bbl_sync->msw_rescale();
     p->m_printer_icon->msw_rescale();
-    p->m_printer_setting->msw_rescale();
 
     p->panel_printer_preset->SetMinSize(FromDIP(PRINTER_PANEL_SIZE));
     p->panel_printer_preset->SetCornerRadius(FromDIP(PRINTER_PANEL_RADIUS));
@@ -5610,12 +5601,9 @@ void Sidebar::sys_color_changed()
 #endif
     //p->btn_sync_printer->SetIcon("printer_sync");
     p->m_printer_bbl_sync->msw_rescale();
-    p->m_printer_connect->msw_rescale();
     // for (wxWindow* btn : std::vector<wxWindow*>{ p->btn_reslice, p->btn_export_gcode })
     //    wxGetApp().UpdateDarkUI(btn, true);
     p->m_printer_icon->msw_rescale();
-    p->m_printer_setting->msw_rescale();
-    p->m_printer_setting->msw_rescale();
     p->m_filament_icon->msw_rescale();
     p->m_bpButton_add_filament->msw_rescale();
     p->m_bpButton_del_filament->msw_rescale();
@@ -6434,7 +6422,7 @@ void Sidebar::sync_ams_list(bool is_from_big_sync_btn)
     wxGetApp().app_config ->set("ams_filament_ids", p->ams_list_device, ams_filament_ids);
     if (!unknowns.empty()) {
         MessageDialog dlg(this,
-            _L("There are some unknown or incompatible filaments mapped to generic preset.\nPlease update Orca Slicer or restart Orca Slicer to check if there is an update to system presets.") + detail,
+            _L("There are some unknown or incompatible filaments mapped to generic preset.\nPlease update Uno Slicer or restart Uno Slicer to check if there is an update to system presets.") + detail,
             _L("Sync filaments with AMS"), wxOK);
         dlg.ShowModal();
     }
@@ -6847,7 +6835,10 @@ void Sidebar::update_searcher()
 
 void Sidebar::update_mode()
 {
+    const auto previous_mode = m_mode;
     m_mode = wxGetApp().get_mode();
+    if (p->combo_printer && (previous_mode == comBasic) != (m_mode == comBasic))
+        p->combo_printer->update();
 
     //BBS: remove print related combos
     update_searcher();
@@ -9254,11 +9245,11 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
                     Semver app_version = *(Semver::parse(SoftFever_VERSION));
                     const wxString load_3mf_title              = _L("Load 3MF");
                     const wxString newer_3mf_title             = _L("Newer 3MF version");
-                    const wxString msg_unsupported_geometry    = _L("The 3MF is not supported by OrcaSlicer, loading geometry data only.");
-                    const wxString msg_old_orca_geometry       = _L("The 3MF file was generated by an old OrcaSlicer version, loading geometry data only.");
+                    const wxString msg_unsupported_geometry    = _L("The 3MF is not supported by Uno Slicer, loading geometry data only.");
+                    const wxString msg_old_orca_geometry       = _L("The 3MF file was generated by an older slicer version, loading geometry data only.");
                     const wxString msg_older_geometry          = _L("The 3MF file was generated by an older version, loading geometry data only.");
                     const wxString msg_bambu_geometry          = _L("The 3MF file was generated by BambuStudio, loading geometry data only.");
-                    const wxString msg_no_project_settings     = _L("The 3MF file has no project settings that OrcaSlicer can import.");
+                    const wxString msg_no_project_settings     = _L("The 3MF file has no project settings that Uno Slicer can import.");
                     auto log_and_show_3mf_info = [&](const wxString& text, const wxString& title) {
                         BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ":" << __LINE__
                                                 << " "
@@ -9286,11 +9277,11 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
                                                  _sparse_infill_pattern == ipLockedZag;
                         if (!is_safe_to_rotate) {
                             wxString msg_text = _(
-                                L("This project was created with an OrcaSlicer 2.3.1-alpha and uses "
+                                L("This project was created with the upstream 2.3.1-alpha build and uses "
                                   "infill rotation template settings that may not work properly with your current infill pattern. "
                                   "This could result in weak support or print quality issues."));
                             msg_text += "\n\n" +
-                                        _(L("Would you like OrcaSlicer to automatically fix this by clearing the rotation template settings?"));
+                                        _(L("Would you like Uno Slicer to automatically fix this by clearing the rotation template settings?"));
                             MessageDialog dialog(wxGetApp().plater(), msg_text, "", wxICON_WARNING | wxYES | wxNO);
                             dialog.SetButtonLabel(wxID_YES, _L("Yes"));
                             dialog.SetButtonLabel(wxID_NO, _L("No"));
@@ -13577,7 +13568,7 @@ void Plater::priv::on_action_add_plate(SimpleEvent&)
 //BBS: remove plate from toolbar
 void Plater::priv::on_action_del_plate(SimpleEvent&)
 {
-    if (q != nullptr) {
+    if (q != nullptr && q->can_delete_plate() && !q->is_background_process_slicing()) {
         q->delete_plate();
         //q->get_camera().select_view("topfront");
         //q->get_camera().requires_zoom_to_plate = REQUIRES_ZOOM_TO_ALL_PLATE;
@@ -13923,13 +13914,6 @@ void Plater::priv::on_tab_selection_changing(wxBookCtrlEvent& e)
         if (selecting_web_device_tab) {
             // Use the selected discovered machine when the preset has no host.
             main_frame->load_printer_url();
-        } else if (new_name == TAB_ID_MONITOR && wxGetApp().preset_bundle != nullptr) {
-            auto     cfg = wxGetApp().preset_bundle->printers.get_edited_preset().config;
-            wxString url = from_u8(PrintHost::get_print_host_webui(&cfg));
-            if (PrinterWebView* view = PrinterWebView::if_built(); view != nullptr && url.empty()) {
-                // It's missing_connection page, reload so that we can replay the gif image
-                view->reload();
-            }
         }
     }
 }
@@ -14455,7 +14439,7 @@ void Plater::priv::set_project_name(const wxString& project_name)
     if (!m_project_name.IsEmpty())
         wxGetApp().mainframe->update_title_colour_after_set_title();
 #else
-    wxGetApp().mainframe->SetTitle(m_project_name + " - OrcaSlicer");
+    wxGetApp().mainframe->SetTitle(m_project_name + " - " SLIC3R_APP_FULL_NAME);
     wxGetApp().mainframe->topbar()->SetTitle(m_project_name);
 #endif
 }
@@ -14475,7 +14459,7 @@ void Plater::priv::update_title_dirty_status()
     wxGetApp().mainframe->SetTitle(title);
     wxGetApp().mainframe->update_title_colour_after_set_title();
 #else
-    wxGetApp().mainframe->SetTitle(title + " - OrcaSlicer");
+    wxGetApp().mainframe->SetTitle(title + " - " SLIC3R_APP_FULL_NAME);
     wxGetApp().mainframe->topbar()->SetTitle(title);
 #endif    
 }
@@ -15581,7 +15565,7 @@ void Plater::priv::update_after_undo_redo(const UndoRedo::Snapshot& snapshot, bo
 
     wxGetApp().obj_list()->update_after_undo_redo();
 
-    if (wxGetApp().get_mode() == comSimple && model_has_advanced_features(this->model)) {
+    if (wxGetApp().get_mode() <= comSimple && model_has_advanced_features(this->model)) {
         // If the user jumped to a snapshot that require user interface with advanced features, switch to the advanced mode without asking.
         // There is a little risk of surprising the user, as he already must have had the advanced or advanced mode active for such a snapshot to be taken.
         Slic3r::GUI::wxGetApp().save_mode(comAdvanced);
@@ -16469,7 +16453,7 @@ void Plater::import_model_id(wxString download_info)
             unused_filename.clear();
         }
         if (unused_filename.empty()) {
-            msg = _L("Importing to Orca Slicer failed. Please download the file and manually import it.");
+            msg = _L("Importing to Uno Slicer failed. Please download the file and manually import it.");
             return;
         }
         filename = from_u8(unused_filename);
@@ -16528,7 +16512,7 @@ void Plater::import_model_id(wxString download_info)
                         error);
 
                     if (retry_count == max_retries) {
-                        msg = _L("Importing to Orca Slicer failed. Please download the file and manually import it.");
+                        msg = _L("Importing to Uno Slicer failed. Please download the file and manually import it.");
                         cont = false;
                     }
                 })
@@ -16551,7 +16535,7 @@ void Plater::import_model_id(wxString download_info)
                         }
                         boost::system::error_code ec;
                         fs::remove(tmp_path, ec);
-                        msg = _L("Importing to Orca Slicer failed. Please download the file and manually import it.");
+                        msg = _L("Importing to Uno Slicer failed. Please download the file and manually import it.");
                 }).perform_sync();
 
                 // for break while
@@ -17222,6 +17206,63 @@ void Plater::_calib_pa_select_added_objects() {
 
 // Adjust settings for flowrate calibration
 // For linear mode, pass 1 means normal version while pass 2 mean "for perfectionists" version
+void Plater::calib_bridge_flow()
+{
+    if (!can_add_model())
+        return;
+
+    const wxString title = _L("Bridge flow calibration");
+    const auto &bed = p->bed.build_volume();
+    const Vec2d size = bed.bounding_volume2d().size();
+    if (size.x() < 80. || size.y() < 45.) {
+        MessageDialog(this, _L("This calibration plate requires at least 80 × 45 mm on the bed."),
+                      title, wxOK | wxICON_INFORMATION).ShowModal();
+        return;
+    }
+
+    const Vec2d center = bed.bed_center();
+    const double base_flow = std::clamp(wxGetApp().preset_bundle->prints.get_edited_preset().config.opt_float("bridge_flow"), 0.05, 2.);
+    const double lower_flow = std::min(1.2 * base_flow, 2.) - 0.4 * base_flow;
+    if (new_project(false, false, title) == wxID_CANCEL)
+        return;
+
+    // Extrude a U-shaped cross section along Y so the first roof layer bridges a 16 mm span.
+    const std::array<Vec2f, 8> profile = {
+        Vec2f{0.f, 0.f}, Vec2f{3.f, 0.f}, Vec2f{3.f, 4.f}, Vec2f{19.f, 4.f},
+        Vec2f{19.f, 0.f}, Vec2f{22.f, 0.f}, Vec2f{22.f, 6.f}, Vec2f{0.f, 6.f}
+    };
+    const std::array<Vec3i32, 6> faces = {
+        Vec3i32{0, 1, 2}, Vec3i32{0, 2, 7}, Vec3i32{7, 2, 3},
+        Vec3i32{7, 3, 6}, Vec3i32{3, 4, 5}, Vec3i32{3, 5, 6}
+    };
+    indexed_triangle_set shape;
+    for (float y : {-4.f, 4.f})
+        for (const Vec2f &point : profile)
+            shape.vertices.emplace_back(point.x() - 11.f, y, point.y());
+    for (const Vec3i32 &face : faces) {
+        shape.indices.emplace_back(face);
+        shape.indices.emplace_back(face.z() + 8, face.y() + 8, face.x() + 8);
+    }
+    for (int i = 0; i < 8; ++i) {
+        const int next = (i + 1) % 8;
+        shape.indices.emplace_back(i, i + 8, next + 8);
+        shape.indices.emplace_back(i, next + 8, next);
+    }
+
+    Model samples;
+    for (int i = 0; i < 5; ++i) {
+        const double flow = lower_flow + 0.1 * i * base_flow;
+        const wxString name = wxString::Format(_L("Bridge flow %.0f%%"), 100. * flow);
+        ModelObject *sample = samples.add_object(into_u8(name).c_str(), "", TriangleMesh(shape));
+        sample->add_instance()->set_offset(Vec3d(center.x() + 25. * (i % 3 - 1), center.y() + 15. * (i / 3) - 7.5, 0.));
+        sample->config.set_key_value("bridge_flow", new ConfigOptionFloat(flow));
+        sample->config.set_key_value("enable_support", new ConfigOptionBool(false));
+    }
+    wxGetApp().mainframe->select_tab(TAB_ID_PREPARE);
+    p->load_model_objects(samples.objects);
+    update();
+}
+
 // ORCA: Add pattern parameter
 void adjust_settings_for_flowrate_calib(ModelObjectPtrs& objects, bool linear, int pass, InfillPattern pattern)
 {
@@ -22453,7 +22494,7 @@ void Plater::pop_warning_and_go_to_device_page(wxString printer_name, PrinterWar
                                        printer_name);
         } else {
             content = wxString::Format(
-                _L("OrcaSlicer can't connect to %s. Please check if the printer is powered on and connected to the network."), printer_name);
+                _L("Uno Slicer can't connect to %s. Please check if the printer is powered on and connected to the network."), printer_name);
         }
     } else if (type == PrinterWarningType::INCONSISTENT) {
         content = wxString::Format(_L("The currently connected printer on the device page is not %s. Please switch to %s before syncing."), printer_name, printer_name);

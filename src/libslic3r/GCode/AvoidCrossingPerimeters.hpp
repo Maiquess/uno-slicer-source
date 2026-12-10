@@ -6,6 +6,7 @@
 #include "libslic3r/Polyline.hpp"
 #include "libslic3r/Polygon.hpp"
 #include "libslic3r/BoundingBox.hpp"
+#include <optional>
 #include <vector>
 #include "libslic3r/MultiMaterialSegmentation.hpp"
 
@@ -14,7 +15,9 @@ namespace Slic3r {
 // Forward declarations.
 class GCode;
 class Layer;
+class Line;
 class Point;
+enum class RetractionCombing;
 
 class AvoidCrossingPerimeters
 {
@@ -29,6 +32,9 @@ public:
     void        reset_once_modifiers()  { m_use_external_mp_once = false; m_disabled_once = false; }
 
     void        init_layer(const Layer &layer);
+    std::optional<Polyline> comb_inside(const Layer &layer, RetractionCombing mode, const Line &direct,
+                                        double clearance, double max_travel, double max_detour);
+
 
     Polyline    travel_to(const GCode& gcodegen, const Point& point)
     {
@@ -72,6 +78,11 @@ private:
     Boundary m_internal;
     // Store all needed data for travels outside object
     Boundary m_external;
+    const Layer *m_combing_layer{nullptr};
+    RetractionCombing m_combing_mode{};
+    double m_combing_clearance{0.};
+    ExPolygons m_combing_areas;
+    Boundary m_combing_boundary;
 };
 
 } // namespace Slic3r

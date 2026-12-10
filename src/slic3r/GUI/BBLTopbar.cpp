@@ -12,6 +12,7 @@
 #include "slic3r/GUI/Widgets/Label.hpp"
 #include <wx/image.h>
 #include <wx/string.h>
+#include <wx/stattext.h>
 #include <cstddef>
 #include <wx/utils.h>
 #include <wx/window.h>
@@ -32,6 +33,7 @@
 
 #include <boost/log/trivial.hpp>
 #include "libslic3r/AppConfig.hpp"
+#include "libslic3r/Config.hpp"
 
 #ifdef __WXGTK__
 #include <gtk/gtk.h>
@@ -332,6 +334,13 @@ void BBLTopbar::Init(wxFrame* parent)
     m_calib_item                   = this->AddTool(ID_CALIB, _L("Calibration"), calib_bitmap);
     m_calib_item->SetDisabledBitmap(calib_bitmap_inactive);
 
+    this->AddSpacer(FromDIP(10));
+    auto *version_label = new wxStaticText(this, wxID_ANY,
+        wxString::Format("UNOSLICER %s", wxString::FromUTF8(GUI_App::format_display_version())));
+    version_label->SetFont(Label::Body_12);
+    version_label->SetForegroundColour(GetForegroundColour());
+    this->AddControl(version_label, "");
+
     this->AddSpacer(FromDIP(25));
     //this->AddStretchSpacer(1);
 
@@ -376,6 +385,26 @@ void BBLTopbar::Init(wxFrame* parent)
     }
 
     Realize();
+
+    Bind(wxEVT_IDLE, [this](wxIdleEvent& event) {
+        const bool visible = Slic3r::GUI::wxGetApp().get_mode() != Slic3r::comBasic;
+        bool changed = false;
+        for (int id : {int(ID_TOP_DROPDOWN_MENU), int(wxID_UNDO), int(wxID_REDO), int(ID_CALIB)}) {
+            auto* tool = FindTool(id);
+            auto* item = tool ? tool->GetSizerItem() : nullptr;
+            if (!item || item->IsShown() == visible)
+                continue;
+            item->Show(visible);
+            if (!visible)
+                item->SetDimension({-1000, 0}, {0, 0});
+            changed = true;
+        }
+        if (changed) {
+            m_sizer->Layout();
+            Refresh();
+        }
+        event.Skip();
+    });
     // m_toolbar_h = this->GetSize().GetHeight();
     m_toolbar_h = FromDIP(30);
 

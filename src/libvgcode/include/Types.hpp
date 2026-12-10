@@ -130,6 +130,8 @@ enum class EMoveType : uint8_t
     Travel,
     Wipe,
     Extrude,
+    Coast,
+    CombedTravel,
     COUNT
 };
 
@@ -188,6 +190,8 @@ enum class EOptionType : uint8_t
     CenterOfGravity,
     ToolMarker,
 #endif // VGCODE_ENABLE_COG_AND_TOOL_MARKERS
+    Coasting,
+    CombedTravels,
     COUNT
 };
 

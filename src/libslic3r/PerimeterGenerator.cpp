@@ -1,4 +1,6 @@
 #include "PerimeterGenerator.hpp"
+#include "ContinuousWalls.hpp"
+#include "HolePerimeters.hpp"
 #include "Arachne/utils/ExtrusionLine.hpp"
 #include "Arachne/utils/ExtrusionJunction.hpp"
 #include "BridgeDetector.hpp"
@@ -861,8 +863,9 @@ void PerimeterGenerator::split_top_surfaces(const ExPolygons &orig_polygons, ExP
             ClipperUtils::clip_clipper_polygons_with_subject_bbox(*this->lower_slices, last_box);
         double bridge_offset = std::max(double(ext_perimeter_spacing), (double(perimeter_width)));
         // SoftFever: improve bridging
-        const float bridge_margin =
-            std::min(float(scale_(BRIDGE_INFILL_MARGIN)), float(scale_(nozzle_diameter * BRIDGE_INFILL_MARGIN / 0.4)));
+        const float bridge_margin = config->expert_bridge_anchor_margin.value > 0.
+            ? float(scale_(config->expert_bridge_anchor_margin.value))
+            : std::min(float(scale_(BRIDGE_INFILL_MARGIN)), float(scale_(nozzle_diameter * BRIDGE_INFILL_MARGIN / 0.4)));
         bridge_checker = offset_ex(diff_ex(orig_polygons, lower_polygons_series_clipped, ApplySafetyOffset::Yes),
                                    1.5 * bridge_offset + bridge_margin + perimeter_spacing / 2.);
     }
@@ -1321,7 +1324,7 @@ std::tuple<std::vector<ExtrusionPaths>, Polygons> generate_extra_perimeters_over
 void PerimeterGenerator::apply_extra_perimeters(ExPolygons &infill_area)
 {
     if (!m_spiral_vase && this->lower_slices != nullptr && this->config->detect_overhang_wall && this->config->extra_perimeters_on_overhangs &&
-        this->config->wall_loops > 0 && this->layer_id > this->object_config->raft_layers) {
+        !this->config->slope_perimeters_only && this->config->wall_loops > 0 && this->layer_id > this->object_config->raft_layers) {
         // Generate extra perimeters on overhang areas, and cut them to these parts only, to save print time and material
         auto [extra_perimeters, filled_area] = generate_extra_perimeters_over_overhangs(infill_area, this->lower_slices_polygons(),
                                                                                         this->config->wall_loops, this->overhang_flow,
@@ -1442,6 +1445,74 @@ static void defer_unsupported_loops(const PerimeterGenerator &perimeter_generato
             loop->print_after_infill = true;
 }
 
+// A letter rim is eligible when the empty interior matches an inset of the outer
+// contour. A single family of offsets can then span the whole rim.
+static bool is_hole_wall(const ExtrusionEntity *entity)
+{
+    return entity->is_loop() &&
+           (static_cast<const ExtrusionLoop *>(entity)->loop_role() & elrHole) == elrHole;
+}
+
+static ExtrusionEntityCollection box_letter_walls(const ExPolygon &rim, const ExPolygons *lower_slices,
+                                                  const Flow &nominal, int wall_count)
+{
+    ExtrusionEntityCollection walls;
+    if (rim.holes.empty() || wall_count <= 0)
+        return walls;
+
+    const double width = nominal.scaled_width();
+    const double overlap = width - nominal.scaled_spacing();
+    const float tolerance = float(width * 0.05);
+    if (lower_slices != nullptr && !diff_ex(ExPolygons{rim}, offset_ex(*lower_slices, tolerance)).empty())
+        return walls;
+
+    Polygons counters = rim.holes;
+    for (Polygon &counter : counters)
+        counter.make_counter_clockwise();
+    const ExPolygons interior = union_ex(counters);
+    const double target_area = area(interior);
+    const double total_overlap = (wall_count - 1) * overlap;
+    const double min_width = std::max(0.8 * width, scale_(double(nominal.height())));
+    double lo = wall_count * min_width - total_overlap;
+    double hi = wall_count * width * 1.2 - total_overlap;
+    if (lo <= 0. || hi < lo)
+        return walls;
+    const auto inset = [&rim](double distance) { return offset_ex(rim.contour, -float(distance)); };
+    if (area(inset(lo - tolerance)) < target_area || area(inset(hi + tolerance)) > target_area)
+        return walls;
+    while (hi - lo > 0.05 * tolerance) {
+        const double mid = (lo + hi) / 2.;
+        if (area(inset(mid)) > target_area)
+            lo = mid;
+        else
+            hi = mid;
+    }
+    const double thickness = (lo + hi) / 2.;
+    const ExPolygons fitted_interior = inset(thickness);
+    if (!diff_ex(fitted_interior, offset_ex(interior, tolerance)).empty() ||
+        !diff_ex(interior, offset_ex(fitted_interior, tolerance)).empty())
+        return walls;
+
+    const float fitted_width = unscale<float>((thickness + total_overlap) / wall_count);
+    const Flow flow = nominal.with_width(fitted_width);
+    // The perimeter exporter appends the island's loops in their existing order.
+    // A no-sort collection is passed as a single entity, which only infill can emit.
+    for (int step = 0; step < wall_count; ++step) {
+        const int index = wall_count - 1 - step;
+        const ExPolygons contours = inset(0.5 * flow.scaled_width() + index * double(flow.scaled_spacing()));
+        if (contours.empty())
+            return {};
+        for (const ExPolygon &contour : contours) {
+            ExtrusionPath path(erPerimeter, flow.mm3_per_mm(), flow.width(), flow.height());
+            for (const Point &point : contour.contour.points)
+                path.polyline.append(Point3(point, 0));
+            path.polyline.append(path.polyline.points.front());
+            walls.append(ExtrusionLoop(std::move(path)));
+        }
+    }
+    return walls;
+}
+
 void PerimeterGenerator::process_classic()
 {
     group_region_by_fuzzify(*this);
@@ -1492,7 +1563,11 @@ void PerimeterGenerator::process_classic()
     coord_t ext_min_spacing     = coord_t(ext_perimeter_spacing  * (1 - INSET_OVERLAP_TOLERANCE));
     bool    has_gap_fill 		= this->config->gap_infill_speed.get_at(get_extruder_index(*print_config, this->config->outer_wall_filament_id - 1)) > 0;
     // ORCA: Use the smaller width as the lower bound to avoid overestimating safe overlap
-    const double gap_fill_min_width = 0.2 * std::min(perimeter_width, ext_perimeter_width) * (1 - INSET_OVERLAP_TOLERANCE);
+    const double gap_fill_min_width = config->expert_gap_fill_min_width.value > 0.
+        ? scale_(config->expert_gap_fill_min_width.value)
+        : 0.2 * std::min(perimeter_width, ext_perimeter_width) * (1 - INSET_OVERLAP_TOLERANCE);
+    const double gap_fill_max_width = config->expert_gap_fill_max_width.value > 0.
+        ? scale_(config->expert_gap_fill_max_width.value) : 2. * perimeter_spacing;
 
     // BBS: this flow is for smaller external perimeter for small area
     coord_t ext_min_spacing_smaller = coord_t(ext_perimeter_spacing * (1 - SMALLER_EXT_INSET_OVERLAP_TOLERANCE));
@@ -1527,8 +1602,18 @@ void PerimeterGenerator::process_classic()
     // topmost and first layers - sees the same answer.
     const bool only_one_wall_top         = this->config->only_one_wall_top && has_top_shell_layers(*this->config);
     const bool only_one_wall_first_layer = this->config->only_one_wall_first_layer && has_bottom_shell_layers(*this->config);
+    const bool box_letter = object_config->wall_generator.value == PerimeterGeneratorType::BoxLetter && !m_spiral_vase;
     for (size_t order_idx = 0; order_idx < surface_order.size(); order_idx++) {
         const Surface &surface = all_surfaces[surface_order[order_idx]];
+        if (box_letter && !surface.is_bridge() && !this->has_fuzzy_skin) {
+            auto walls = box_letter_walls(surface.expolygon, this->lower_slices, this->perimeter_flow,
+                                          config->wall_loops.value);
+            if (!walls.empty()) {
+                this->loops->append(std::move(walls));
+                continue;
+            }
+        }
+        const size_t first_island_wall = this->loops->entities.size();
         // detect how many perimeters must be generated for this island
         int loop_number = this->config->wall_loops + surface.extra_perimeters - 1;  // 0-indexed loops
         int sparse_infill_density = this->config->sparse_infill_density.value;
@@ -1853,7 +1938,17 @@ void PerimeterGenerator::process_classic()
             const PerimeterGeneratorLoops &island_loops = contours.front();
             const bool narrow_wall_hole_island = island_loops.size() == 1 && island_loops.front().children.size() == 1 &&
                                                  island_loops.front().children.front().is_narrow_wall_hole;
-            if (is_outer_wall_first || this->outer_walls_first_for_brim())
+            if (box_letter) {
+                // Follow a rim from its openings to its exterior even with classic geometry.
+                std::stable_sort(entities.entities.begin(), entities.entities.end(),
+                    [](const ExtrusionEntity *left, const ExtrusionEntity *right) {
+                        const bool left_hole = is_hole_wall(left);
+                        const bool right_hole = is_hole_wall(right);
+                        if (left_hole != right_hole)
+                            return left_hole;
+                        return left_hole ? left->inset_idx < right->inset_idx : left->inset_idx > right->inset_idx;
+                    });
+            } else if (is_outer_wall_first || this->outer_walls_first_for_brim())
                 entities.reverse();
             // Orca: sandwich mode. Apply after 1st layer.
             else if ((this->config->wall_sequence == WallSequence::InnerOuterInner) && layer_id > 0 && !narrow_wall_hole_island){
@@ -1954,7 +2049,30 @@ void PerimeterGenerator::process_classic()
                 }
             }
             
-            defer_unsupported_loops(*this, entities);
+            if (!box_letter)
+                defer_unsupported_loops(*this, entities);
+
+            if (!box_letter && this->config->continuous_inner_walls && !m_spiral_vase && !surface.is_bridge() && entities.entities.size() >= 2 &&
+                (this->layer_id == 0 || this->lower_slices != nullptr)) {
+                ExPolygons support{surface.expolygon};
+                if (this->layer_id > 0)
+                    support = intersection_ex(support, *this->lower_slices);
+                const auto centerlines = offset_ex(support, -.5f * float(perimeter_width));
+                for (size_t i = 0; i + 1 < entities.entities.size(); ++i) {
+                    auto *first = dynamic_cast<ExtrusionLoop *>(entities.entities[i]);
+                    auto *second = dynamic_cast<ExtrusionLoop *>(entities.entities[i + 1]);
+                    if (first == nullptr || second == nullptr)
+                        continue;
+                    auto joined = ContinuousWalls::join(*first, *second, centerlines);
+                    if (joined) {
+                        auto *connected = joined->clone_move();
+                        delete first;
+                        delete second;
+                        entities.entities[i] = connected;
+                        entities.entities.erase(entities.entities.begin() + i + 1);
+                    }
+                }
+            }
 
             // append perimeters for this slice as a collection
             if (! entities.empty())
@@ -1963,9 +2081,9 @@ void PerimeterGenerator::process_classic()
         } // for each loop of an island
 
         // fill gaps
-        if (! gaps.empty()) { // collapse
-            double min = gap_fill_min_width;
-            double max = 2. * perimeter_spacing;
+        if (!gaps.empty() && gap_fill_max_width > gap_fill_min_width) { // collapse
+            const double min = gap_fill_min_width;
+            const double max = gap_fill_max_width;
             ExPolygons gaps_ex = diff_ex(
                 //FIXME offset2 would be enough and cheaper.
                 opening_ex(gaps, float(min / 2.)),
@@ -2017,6 +2135,37 @@ void PerimeterGenerator::process_classic()
                 this->gap_fill->append(std::move(gap_fill.entities));
 
 			}
+        }
+
+        if (loop_number >= 0 && this->config->minimum_hole_wall_loops.value > loop_number + 1 &&
+            !m_spiral_vase && !apply_one_wall_top && top_fills.empty() &&
+            !(only_one_wall_top && this->upper_slices == nullptr) &&
+            !(only_one_wall_first_layer && this->layer_id == object_config->raft_layers) &&
+            (this->layer_id == 0 || this->lower_slices != nullptr)) {
+            Polygons extra = HolePerimeters::reinforce(last, this->lower_slices,
+                this->config->minimum_hole_wall_loops.value - (loop_number + 1), perimeter_spacing, perimeter_width);
+            if (!extra.empty()) {
+                ExtrusionEntityCollection collection;
+                for (const Polygon &hole : extra) {
+                    ExtrusionPath path(erPerimeter, this->perimeter_flow.mm3_per_mm(),
+                                       this->perimeter_flow.width(), this->perimeter_flow.height());
+                    for (const Point &point : hole.points)
+                        path.polyline.append(Point3(point, 0));
+                    path.polyline.append(path.polyline.points.front());
+                    collection.append(ExtrusionLoop(std::move(path), elrHole));
+                }
+                if (box_letter && first_island_wall < this->loops->entities.size()) {
+                    auto &walls = static_cast<ExtrusionEntityCollection &>(*this->loops->entities[first_island_wall]);
+                    const auto outer = std::find_if_not(walls.entities.begin(), walls.entities.end(), is_hole_wall);
+                    walls.entities.insert(outer, collection.entities.begin(), collection.entities.end());
+                    collection.entities.clear();
+                } else if (this->config->wall_sequence == WallSequence::InnerOuter && !this->outer_walls_first_for_brim()) {
+                    collection.reverse();
+                    this->loops->entities.insert(this->loops->entities.begin() + first_island_wall, collection.clone());
+                } else {
+                    this->loops->append(std::move(collection));
+                }
+            }
         }
 
         // create one more offset to be used as boundary for fill
@@ -2135,7 +2284,8 @@ void PerimeterGenerator::process_no_bridge(Surfaces& all_surfaces, coord_t perim
 
     //store surface for bridge infill to avoid unsupported perimeters (but the first one, this one is always good)
     if (this->lower_slices != NULL && !this->lower_slices->empty()) {
-        const coordf_t bridged_infill_margin = scale_(BRIDGE_INFILL_MARGIN);
+        const coordf_t bridged_infill_margin = scale_(config->expert_bridge_anchor_margin.value > 0.
+            ? config->expert_bridge_anchor_margin.value : BRIDGE_INFILL_MARGIN);
 
         for (size_t surface_idx = 0; surface_idx < all_surfaces.size(); surface_idx++) {
             Surface* surface = &all_surfaces[surface_idx];

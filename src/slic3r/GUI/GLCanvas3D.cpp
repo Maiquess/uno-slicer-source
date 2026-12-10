@@ -6247,6 +6247,11 @@ void GLCanvas3D::handle_sidebar_focus_event(const std::string& opt_key, bool foc
     m_dirty = true;
 }
 
+void GLCanvas3D::_render_selection_sidebar_hints()
+{
+    m_selection.render_sidebar_hints(m_sidebar_field, m_gizmos.get_uniform_scaling());
+}
+
 void GLCanvas3D::handle_layers_data_focus_event(const t_layer_height_range range, const EditorType type)
 {
     std::string field = "layer_" + std::to_string(type) + "_" + std::to_string(range.first) + "_" + std::to_string(range.second);
@@ -7558,8 +7563,8 @@ void GLCanvas3D::_switch_toolbars_icon_filename()
         item = m_main_toolbar.get_item("add");
         item->set_icon_filename(m_is_dark ? "toolbar_open_dark.svg" : "toolbar_open.svg");
 
-        item = m_main_toolbar.get_item("addplate");
-        item->set_icon_filename(m_is_dark ? "toolbar_add_plate_dark.svg" : "toolbar_add_plate.svg");
+        item = m_main_toolbar.get_item("delplate");
+        item->set_icon_filename(m_is_dark ? "toolbar_remove_plate_dark.svg" : "toolbar_remove_plate.svg");
 
         item = m_main_toolbar.get_item("orient");
         item->set_icon_filename(m_is_dark ? "toolbar_orient_dark.svg" : "toolbar_orient.svg");
@@ -7678,10 +7683,21 @@ bool GLCanvas3D::_init_main_toolbar()
     if (!m_main_toolbar.add_item(item))
         return false;
 
+    item.name = "delplate";
+    item.icon_filename = m_is_dark ? "toolbar_remove_plate_dark.svg" : "toolbar_remove_plate.svg";
+    item.tooltip = _u8L("Remove current plate (if not last one)");
+    item.sprite_id++;
+    item.left.action_callback = [this]() { if (m_canvas != nullptr) wxPostEvent(m_canvas, SimpleEvent(EVT_GLTOOLBAR_DEL_PLATE)); };
+    item.enabling_callback = []() { const auto* plater = wxGetApp().plater(); return plater->can_delete_plate() && !plater->is_background_process_slicing(); };
+    if (!m_main_toolbar.add_item(item))
+        return false;
+
+    const auto show_above_basic = []() { return wxGetApp().get_mode() != comBasic; };
     item.name = "orient";
     item.icon_filename = m_is_dark ? "toolbar_orient_dark.svg" : "toolbar_orient.svg";
     item.sprite_id++;
     item.left.render_callback = nullptr;
+    item.visibility_callback = show_above_basic;
     item.enabling_callback = []()->bool { return wxGetApp().plater()->can_arrange(); };
     item.left.toggable = false;  // allow right mouse click
     //BBS: GUI refactor: adjust the main toolbar position
@@ -7700,6 +7716,7 @@ bool GLCanvas3D::_init_main_toolbar()
         return false;
 
     item.name = "arrange";
+    item.visibility_callback = GLToolbarItem::Default_Visibility_Callback;
     item.icon_filename = m_is_dark ? "toolbar_arrange_dark.svg" : "toolbar_arrange.svg";
     item.sprite_id++;
     item.left.action_callback = []() {};
@@ -7727,7 +7744,7 @@ bool GLCanvas3D::_init_main_toolbar()
     item.sprite_id++;
     item.left.render_callback = nullptr;
     item.left.action_callback = [this]() { if (m_canvas != nullptr) wxPostEvent(m_canvas, SimpleEvent(EVT_GLTOOLBAR_MORE)); };
-    item.visibility_callback = GLToolbarItem::Default_Visibility_Callback;
+    item.visibility_callback = show_above_basic;
     item.left.toggable = false;
     item.enabling_callback = []()->bool { return wxGetApp().plater()->can_increase_instances(); };
     if (!m_main_toolbar.add_item(item))
@@ -7738,7 +7755,6 @@ bool GLCanvas3D::_init_main_toolbar()
     item.sprite_id++;
     item.left.render_callback = nullptr;
     item.left.action_callback = [this]() { if (m_canvas != nullptr) wxPostEvent(m_canvas, SimpleEvent(EVT_GLTOOLBAR_FEWER)); };
-    item.visibility_callback = GLToolbarItem::Default_Visibility_Callback;
     item.left.toggable = false;
     item.enabling_callback = []()->bool { return wxGetApp().plater()->can_decrease_instances(); };
     if (!m_main_toolbar.add_item(item))
@@ -7750,7 +7766,6 @@ bool GLCanvas3D::_init_main_toolbar()
     item.sprite_id++;
     item.left.render_callback = nullptr;
     item.left.action_callback = [this]() { if (m_canvas != nullptr) wxPostEvent(m_canvas, SimpleEvent(EVT_GLTOOLBAR_SPLIT_OBJECTS)); };
-    item.visibility_callback = GLToolbarItem::Default_Visibility_Callback;
     item.left.toggable = false;
     item.enabling_callback = []()->bool { return wxGetApp().plater()->can_split_to_objects(); };
     if (!m_main_toolbar.add_item(item))
@@ -7761,7 +7776,6 @@ bool GLCanvas3D::_init_main_toolbar()
     item.tooltip = _utf8(L("Split to parts"));
     item.sprite_id++;
     item.left.action_callback = [this]() { if (m_canvas != nullptr) wxPostEvent(m_canvas, SimpleEvent(EVT_GLTOOLBAR_SPLIT_VOLUMES)); };
-    item.visibility_callback = GLToolbarItem::Default_Visibility_Callback;
     item.enabling_callback = []()->bool { return wxGetApp().plater()->can_split_to_volumes(); };
     if (!m_main_toolbar.add_item(item))
         return false;
@@ -7773,7 +7787,7 @@ bool GLCanvas3D::_init_main_toolbar()
     item.left.toggable = true; // ORCA Closes popup if other toolbar icon clicked and it allows closing popup when clicked its button
     item.left.action_callback = [this]() { if (m_canvas != nullptr) wxPostEvent(m_canvas, SimpleEvent(EVT_GLTOOLBAR_LAYERSEDITING)); };
     item.visibility_callback = [this]()->bool {
-        bool res = current_printer_technology() == ptFFF;
+        bool res = current_printer_technology() == ptFFF && wxGetApp().get_mode() != comBasic;
         // turns off if changing printer technology
         if (!res && m_main_toolbar.is_item_visible("layersediting") && m_main_toolbar.is_item_pressed("layersediting"))
             force_main_toolbar_left_action(get_main_toolbar_item_id("layersediting"));
@@ -7781,6 +7795,24 @@ bool GLCanvas3D::_init_main_toolbar()
         return res;
     };
     item.enabling_callback = []()->bool { return wxGetApp().plater()->can_layers_editing(); };
+    if (!m_main_toolbar.add_item(item))
+        return false;
+
+    item.name = "uno_process_height";
+    item.icon_filename = m_is_dark ? "toolbar_uno_process_height_dark.svg" : "toolbar_uno_process_height.svg";
+    item.tooltip = _u8L("Split process by height");
+    item.sprite_id++;
+    item.left.toggable = false;
+    item.left.action_callback = [this]() {
+        if (m_canvas != nullptr)
+            m_canvas->CallAfter([canvas = m_canvas] { wxGetApp().obj_list()->split_process_at_height(canvas); });
+    };
+    item.right.toggable = false;
+    item.right.action_callback = item.left.action_callback;
+    item.visibility_callback = [this]() {
+        return current_printer_technology() == ptFFF && wxGetApp().get_mode() == comExpertPlus;
+    };
+    item.enabling_callback = []() { return wxGetApp().plater()->can_layers_editing(); };
     if (!m_main_toolbar.add_item(item))
         return false;
 
@@ -8149,7 +8181,9 @@ void GLCanvas3D::_picking_pass()
         {
             // BBS: add plate picking logic
             int plate_hover_id = hit.raycaster_id;
-            if (plate_hover_id >= 0 && plate_hover_id < PartPlateList::MAX_PLATES_COUNT * PartPlate::GRABBER_COUNT) {
+            const int action = plate_hover_id % PartPlate::GRABBER_COUNT;
+            const bool visible = wxGetApp().get_mode() != comBasic || action == 0 || action == 1 || action == 6;
+            if (visible && plate_hover_id >= 0 && plate_hover_id < PartPlateList::MAX_PLATES_COUNT * PartPlate::GRABBER_COUNT) {
                 wxGetApp().plater()->get_partplate_list().set_hover_id(plate_hover_id);
                 m_hover_plate_idxs.emplace_back(plate_hover_id);
             } else {
@@ -11184,6 +11218,9 @@ void GLCanvas3D::_render_return_toolbar() const
 
 void GLCanvas3D::_render_canvas_toolbar() 
 {
+    if (wxGetApp().get_mode() == comBasic)
+        return;
+
     ImGuiWrapper &imgui    = *wxGetApp().imgui();
     float         sc       = get_scale();
 

@@ -65,6 +65,8 @@ private:
 class ModeSwitchButton : public StaticBox
 {
 public:
+    static constexpr int selection_count = 5;
+
     ModeSwitchButton(wxWindow* parent = nullptr, wxWindowID id = wxID_ANY);
 
     int  GetSelection() const { return m_selection; }
@@ -86,7 +88,6 @@ private:
     void mouseReleased(wxMouseEvent& event);
     void mouseCaptureLost(wxMouseCaptureLostEvent& event);
     int  hit_test_selection(const wxPoint& point) const;
-    wxRect thumb_rect_for(int selection) const;
     void update_tooltip();
 
 private:
@@ -94,7 +95,8 @@ private:
     bool     m_pressed   { false };
     bool     m_enabled   { true };
     bool     m_dev_mode  { false };
-    wxString   m_tooltips[4];
+    wxString   m_tooltips[selection_count];
+    wxString   m_dev_tooltip;
     StateColor dot_active;
     StateColor dot_dimmed;
     StateColor text_color;

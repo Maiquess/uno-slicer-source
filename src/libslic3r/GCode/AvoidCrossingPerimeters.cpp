@@ -26,6 +26,7 @@
 #include <cmath>
 #include <math.h>
 #include <numeric>
+#include <optional>
 #include <unordered_set>
 #include <boost/range/adaptor/reversed.hpp>
 #include <vector>
@@ -1249,6 +1250,66 @@ static void init_boundary(AvoidCrossingPerimeters::Boundary *boundary, Polygons 
     // FIXME 1mm grid?
     boundary->grid.create(boundary->boundaries, coord_t(scale_(1.)));
     init_boundary_distances(boundary);
+}
+
+std::optional<Polyline> AvoidCrossingPerimeters::comb_inside(const Layer &layer, RetractionCombing mode,
+    const Line &direct, double clearance, double max_travel, double max_detour)
+{
+    if (m_use_external_mp || m_use_external_mp_once || m_disabled_once ||
+        mode == RetractionCombing::Off || dynamic_cast<const SupportLayer *>(&layer) != nullptr)
+        return std::nullopt;
+
+    if (m_combing_layer != &layer || m_combing_mode != mode || m_combing_clearance != clearance) {
+        m_combing_layer = &layer;
+        m_combing_mode = mode;
+        m_combing_clearance = clearance;
+        m_combing_boundary.clear();
+
+        ExPolygons selected, excluded;
+        const double margin = scale_(clearance);
+        if (mode == RetractionCombing::InfillOnly) {
+            for (const LayerRegion *region : layer.regions())
+                for (const Surface &surface : region->fill_surfaces)
+                    if (surface.surface_type == stInternal || surface.surface_type == stInternalSolid)
+                        selected.push_back(surface.expolygon);
+            m_combing_areas = intersection_ex(union_ex(selected), offset_ex(layer.lslices, -margin));
+        } else {
+            m_combing_areas = margin > 0. ? offset_ex(layer.lslices, -margin) : layer.lslices;
+            if (mode != RetractionCombing::Internal) {
+                for (const LayerRegion *region : layer.regions())
+                    for (const Surface &surface : region->slices)
+                        if (surface.is_top() || (mode == RetractionCombing::AvoidTopBottom && surface.is_bottom()))
+                            excluded.push_back(surface.expolygon);
+                if (!excluded.empty())
+                    m_combing_areas = diff_ex(m_combing_areas, union_ex(excluded));
+            }
+        }
+    }
+
+    const double straight = direct.length();
+    const double maximum = max_travel > 0. ? scale_(max_travel) : std::numeric_limits<double>::max();
+    if (straight > maximum)
+        return std::nullopt;
+
+    for (const ExPolygon &area : m_combing_areas) {
+        if (!area.contains(direct.a) || !area.contains(direct.b))
+            continue;
+        if (area.contains(direct))
+            return Polyline{direct.a, direct.b};
+        if (max_detour <= 0.)
+            return std::nullopt;
+
+        if (m_combing_boundary.boundaries.empty())
+            init_boundary(&m_combing_boundary, to_polygons(m_combing_areas), {direct.a, direct.b});
+        Polyline route;
+        avoid_perimeters(m_combing_boundary, direct.a, direct.b, layer, route);
+        const double length = route.length();
+        if (route.points.size() >= 2 && route.points.front() == direct.a && route.points.back() == direct.b &&
+            length <= maximum && length <= straight + scale_(max_detour) && area.contains(route))
+            return route;
+        return std::nullopt;
+    }
+    return std::nullopt;
 }
 
 // Plan travel, which avoids perimeter crossings by following the boundaries of the layer.

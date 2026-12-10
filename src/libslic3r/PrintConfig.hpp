@@ -485,8 +485,11 @@ enum class PerimeterGeneratorType
     Classic,
     // Perimeter generator with variable extrusion width based on the paper
     // "A framework for adaptive width control of dense contour-parallel toolpaths in fused deposition modeling" ported from Cura.
-    Arachne
+    Arachne,
+    BoxLetter
 };
+
+enum class BoxLetterDirection { OutsideIn, InsideOut };
 
 enum class ToolChangeOrderingType
 {
@@ -802,7 +805,11 @@ CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(FuzzySkinMode)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(TopSurfaceExpansionDirection)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(WipeTowerType)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(NoiseType)
+enum class SubTopInfillPattern { Inherit = ipCount, Rectilinear = ipRectilinear, AlignedRectilinear = ipAlignedRectilinear, Monotonic = ipMonotonic, MonotonicLine = ipMonotonicLine };
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(InfillPattern)
+CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(SubTopInfillPattern)
+enum class RetractionCombing { Off, Internal, AvoidExternal, AvoidTopBottom, InfillOnly };
+CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(RetractionCombing)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(IroningType)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(SlicingMode)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(BeltRotationAxis)
@@ -829,6 +836,7 @@ CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(PrintHostType)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(AuthorizationType)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(WipeTowerWallType)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(PerimeterGeneratorType)
+CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(BoxLetterDirection)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(ToolChangeOrderingType)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(PowerLossRecoveryMode)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(ArcFittingMode)
@@ -1368,6 +1376,17 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionFloat,               support_ironing_spacing))
     ((ConfigOptionFloat,               xy_hole_compensation))
     ((ConfigOptionFloat,               xy_contour_compensation))
+    // Nonplanar top shells (ported from PrusaSlicer Nonplanar).
+    ((ConfigOptionBool,                use_nonplanar_layers))
+    ((ConfigOptionFloat,               nonplanar_layers_angle))
+    ((ConfigOptionFloat,               nonplanar_layers_height))
+    ((ConfigOptionFloat,               nonplanar_head_clearance_z))
+    ((ConfigOptionFloat,               nonplanar_head_half_width))
+    ((ConfigOptionFloat,               nonplanar_head_half_depth))
+    ((ConfigOptionBool,                set_nonplanar_top_surface_flow_ratio))
+    ((ConfigOptionFloat,               nonplanar_top_surface_flow_ratio))
+    ((ConfigOptionBool,                set_nonplanar_top_surface_direction))
+    ((ConfigOptionFloat,               nonplanar_top_surface_direction))
     ((ConfigOptionBool,                flush_into_objects))
     // BBS
     ((ConfigOptionBool,                flush_into_infill))
@@ -1389,6 +1408,7 @@ PRINT_CONFIG_CLASS_DEFINE(
     // ((ConfigOptionBool,               adaptive_layer_height))
     ((ConfigOptionFloat,              support_bottom_interface_spacing))
     ((ConfigOptionEnum<PerimeterGeneratorType>, wall_generator))
+    ((ConfigOptionEnum<BoxLetterDirection>, box_letter_direction))
     ((ConfigOptionPercent,            wall_transition_length))
     ((ConfigOptionPercent,            wall_transition_filter_deviation))
     ((ConfigOptionFloat,              wall_transition_angle))
@@ -1466,6 +1486,12 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionFloatsNullable,       bridge_speed))
     ((ConfigOptionFloatsOrPercentsNullable, internal_bridge_speed))
     ((ConfigOptionEnum<EnsureVerticalShellThickness>,   ensure_vertical_shell_thickness))
+    ((ConfigOptionBool,                 slope_perimeters_only))
+    ((ConfigOptionBool,                 small_feature_reinforcement))
+    ((ConfigOptionPercent,              small_feature_reinforcement_density))
+    ((ConfigOptionFloat,                expert_bridge_anchor_margin))
+    ((ConfigOptionFloat,                expert_gap_fill_min_width))
+    ((ConfigOptionFloat,                expert_gap_fill_max_width))
     ((ConfigOptionPercent,              top_surface_density))
     ((ConfigOptionPercent,               bottom_surface_density))
     ((ConfigOptionEnum<InfillPattern>,  top_surface_pattern))
@@ -1473,6 +1499,9 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionEnum<SurfaceFillOrder>, top_surface_fill_order))
     ((ConfigOptionEnum<SurfaceFillOrder>, bottom_surface_fill_order))
     ((ConfigOptionEnum<InfillPattern>, internal_solid_infill_pattern))
+    ((ConfigOptionEnum<SubTopInfillPattern>, sub_top_infill_pattern))
+    ((ConfigOptionPercent,              infill_density_under_top))
+    ((ConfigOptionPercent,              infill_flow_above_bridge))
     ((ConfigOptionFloatOrPercent,       outer_wall_line_width))
     ((ConfigOptionFloatsNullable,       outer_wall_speed))
     ((ConfigOptionFloat,                infill_direction))
@@ -1485,6 +1514,7 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionFloat,                infill_shift_step))
     ((ConfigOptionString,               sparse_infill_rotate_template))
     ((ConfigOptionPercent,              sparse_infill_density))
+    ((ConfigOptionFloat,                edge_infill_width))
     ((ConfigOptionEnum<InfillPattern>,  sparse_infill_pattern))
     ((ConfigOptionPercent,              sparse_infill_smooth_factor))
     ((ConfigOptionFloat,                lateral_lattice_angle_1))
@@ -1553,6 +1583,8 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionFloatsNullable, inner_wall_speed))
     // Total number of perimeters.
     ((ConfigOptionInt, wall_loops))
+    ((ConfigOptionBool, continuous_inner_walls))
+    ((ConfigOptionInt, minimum_hole_wall_loops))
     ((ConfigOptionBool, alternate_extra_wall))
     ((ConfigOptionFloat, minimum_sparse_infill_area))
     ((ConfigOptionInt, internal_solid_filament_id))
@@ -1572,6 +1604,7 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionFloatsNullable, top_surface_speed))
     //BBS
     ((ConfigOptionBoolsNullable,            enable_overhang_speed))
+    ((ConfigOptionFloat,                    overhang_whole_loop_speed))
     ((ConfigOptionFloatsOrPercentsNullable, overhang_1_4_speed))
     ((ConfigOptionFloatsOrPercentsNullable, overhang_2_4_speed))
     ((ConfigOptionFloatsOrPercentsNullable, overhang_3_4_speed))
@@ -1583,6 +1616,22 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionBool,                 only_one_wall_first_layer))
     ((ConfigOptionFloat,                print_flow_ratio))
     ((ConfigOptionFloatOrPercent,       seam_gap))
+    ((ConfigOptionFloat,                seam_notch_depth))
+    ((ConfigOptionBool,                 coasting_enabled))
+    ((ConfigOptionFloat,                coasting_volume))
+    ((ConfigOptionFloat,                coasting_minimum_volume))
+    ((ConfigOptionFloat,                coasting_maximum_distance))
+    ((ConfigOptionPercent,              coasting_speed))
+    ((ConfigOptionBool,                 coasting_outer_walls))
+    ((ConfigOptionBool,                 coasting_inner_walls))
+    ((ConfigOptionBool,                 coasting_infill))
+    ((ConfigOptionBool,                 coasting_adaptive))
+    ((ConfigOptionBool,                 coasting_before_retraction_only))
+    ((ConfigOptionEnum<RetractionCombing>, retraction_combing))
+    ((ConfigOptionFloat,                combing_max_travel))
+    ((ConfigOptionFloat,                combing_max_detour))
+    ((ConfigOptionFloat,                combing_wall_clearance))
+    ((ConfigOptionBool,                 combing_force_retract))
     ((ConfigOptionBool,                 role_based_wipe_speed))
     ((ConfigOptionFloatOrPercent,       wipe_speed))
     ((ConfigOptionBool,                 wipe_on_loops))
@@ -2045,6 +2094,7 @@ PRINT_CONFIG_CLASS_DERIVED_DEFINE(
     ((ConfigOptionInts,               during_print_exhaust_fan_speed))
     ((ConfigOptionInts,               complete_print_exhaust_fan_speed))
     ((ConfigOptionFloatOrPercent,     initial_layer_line_width))
+    ((ConfigOptionFloatOrPercent,     initial_layer_infill_line_width))
     ((ConfigOptionFloat,              initial_layer_print_height))
     ((ConfigOptionFloatsNullable,     initial_layer_speed))
 

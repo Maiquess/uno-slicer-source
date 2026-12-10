@@ -5,10 +5,10 @@
 //
 // Cross-boundary contracts (keep in sync; the C++ side pins its half in tests):
 //   - favourite cap 10            -> ActionRegistry::kFavLimit (K_FAV_LIMIT here)
-//   - mode rank simple<advanced<expert<develop -> ConfigOptionMode order (MODE_RANK here)
+//   - mode rank basic<simple<advanced<expert<expert_plus<develop -> ConfigOptionMode order
 //   - action.mode token           -> ActionRegistry::mode_key / SpeedDialDialog::mode_label
 //   - action.input "percent"/"tab" -> NativeCommands catalog (phases handled in activateEntry)
-//   - action.icon SVG base name   -> AppAction::icon / resources/images/<name>.svg
+//   - action.icon image name      -> AppAction::icon / resources/images/<name>.svg or .png
 //   - action.desc/wiki            -> AppAction::tooltip / help_url (footer detail strip)
 //   - action.*_en / tab.title_en  -> ActionRegistry action_json / tab_options (English search aliases,
 //                                    sent only when they differ from the displayed text)
@@ -45,7 +45,7 @@ var TOOLTIP_EXPANDED = true;
 // The user's current settings mode (from the C++ payload) plus the rank order of the modes. Each
 // action carries the mode it requires, so "would this need a switch?" is a rank comparison.
 var USER_MODE = "simple";
-var MODE_RANK = { simple: 0, advanced: 1, expert: 2, develop: 3 };
+var MODE_RANK = { basic: 0, simple: 1, advanced: 2, expert: 3, expert_plus: 4, develop: 5 };
 
 // Search ranking weights: every contiguous match must outrank every fuzzy one regardless of field,
 // and title must outrank group/category, which outranks source.
@@ -517,7 +517,7 @@ function fillTile(tile, a, mono) {
     var icon = tileIcon(a);
     var img = document.createElement("img");
     img.className = mono ? "tile-icon tab-mono" : "tile-icon";
-    img.src = ICON_BASE + icon + ".svg";
+    img.src = ICON_BASE + icon + (icon.endsWith(".png") ? "" : ".svg");
     img.alt = "";
     img.setAttribute("aria-hidden", "true");
     tile.appendChild(img);
@@ -651,9 +651,9 @@ function prettySource(source) {
 }
 
 // True when the action's required mode is above the user's current mode, i.e. selecting it will
-// prompt a mode switch. Unknown/empty modes are treated as "simple" so commands never flag.
+// prompt a mode switch. A command with no mode is available at every level.
 function needsModeSwitch(item, userMode) {
-    var need = MODE_RANK[(item && item.mode) || "simple"] || 0;
+    var need = MODE_RANK[(item && item.mode) || "basic"] || 0;
     var have = MODE_RANK[userMode || "simple"] || 0;
     return need > have;
 }
@@ -662,8 +662,10 @@ function needsModeSwitch(item, userMode) {
 function modeBadge(item, userMode) {
     if (!needsModeSwitch(item, userMode)) return "";
     if (item.mode === "develop") return T("sd_mode_develop", "Developer");
+    if (item.mode === "expert_plus") return T("sd_mode_expert_plus", "Expert Plus");
     if (item.mode === "expert") return T("sd_mode_expert", "Expert");
     if (item.mode === "advanced") return T("sd_mode_advanced", "Advanced");
+    if (item.mode === "simple") return T("sd_mode_simple", "Simple");
     return "";
 }
 

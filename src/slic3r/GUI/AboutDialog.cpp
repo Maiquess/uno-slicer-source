@@ -38,7 +38,7 @@ AboutDialogLogo::AboutDialogLogo(wxWindow* parent)
     : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize)
 {
     this->SetBackgroundColour(*wxWHITE);
-    this->logo = ScalableBitmap(this, Slic3r::var("OrcaSlicer_192px.png"), wxBITMAP_TYPE_PNG);
+    this->logo = ScalableBitmap(this, "UnoSlicerMark", 96);
     this->SetMinSize(this->logo.GetBmpSize());
 
     this->Bind(wxEVT_PAINT, &AboutDialogLogo::onRepaint, this);
@@ -167,7 +167,7 @@ wxString CopyrightsDialog::get_html_text()
                 "<font size=\"3\">",
          bgr_clr_str, text_clr_str, text_clr_str,
         _L("License"),
-        _L("Orca Slicer is licensed under "),
+        wxString::Format(_L("%s is licensed under "), SLIC3R_APP_FULL_NAME),
         "https://www.gnu.org/licenses/agpl-3.0.html",_L("GNU Affero General Public License, version 3"),
         _L("Orca Slicer is based on PrusaSlicer and BambuStudio"),
         _L("Libraries"),
@@ -234,52 +234,41 @@ AboutDialog::AboutDialog()
     SetFont(wxGetApp().normal_font());
 	SetBackgroundColour(*wxWHITE);
 
-    wxPanel* m_panel = new wxPanel(this, wxID_ANY, wxDefaultPosition, wxSize(FromDIP(560), FromDIP(125)), wxTAB_TRAVERSAL);
-
-    wxBoxSizer *panel_versizer = new wxBoxSizer(wxVERTICAL);
+    wxBoxSizer *header_sizer = new wxBoxSizer(wxHORIZONTAL);
     wxBoxSizer *vesizer  = new wxBoxSizer(wxVERTICAL);
-
-    m_panel->SetSizer(panel_versizer);
 
     wxBoxSizer *ver_sizer = new wxBoxSizer(wxVERTICAL);
 
 	auto main_sizer = new wxBoxSizer(wxVERTICAL);
-    main_sizer->Add(m_panel, 1, wxEXPAND | wxALL, 0);
+    main_sizer->Add(header_sizer, 0, wxALIGN_CENTER_HORIZONTAL | wxTOP, FromDIP(12));
     main_sizer->Add(ver_sizer, 0, wxEXPAND | wxALL, 0);
 
-	bool is_dark = wxGetApp().app_config->get("dark_color_mode") == "1";
-
     // logo
-    m_logo_bitmap = ScalableBitmap(this, is_dark ? "OrcaSlicer_about_dark" : "OrcaSlicer_about", 125);
+    m_logo_bitmap = ScalableBitmap(this, "UnoSlicerMark", 96);
     m_logo = new wxStaticBitmap(this, wxID_ANY, m_logo_bitmap.bmp(), wxDefaultPosition,wxDefaultSize, 0);
-    m_logo->SetSizer(vesizer);
-
-    panel_versizer->Add(m_logo, 1, wxALL | wxEXPAND, 0);
+    header_sizer->Add(m_logo, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(16));
+    header_sizer->Add(vesizer, 0, wxALIGN_CENTER_VERTICAL);
 
     // version
     {
 
-        auto _build_string_font = Label::Body_12;
-        // _build_string_font.SetStyle(wxFONTSTYLE_ITALIC);
-
-        vesizer->Add(0, 0, 1, wxEXPAND, FromDIP(5));
-        auto          version_string = std::string(SoftFever_VERSION); // _L("Orca Slicer ") + " " + std::string(SoftFever_VERSION);
+        wxStaticText* name = new wxStaticText(this, wxID_ANY, SLIC3R_APP_FULL_NAME);
+        wxStaticText* slogan = new wxStaticText(this, wxID_ANY, _L("um fatiador, para todos."));
+        const auto version_string = GUI_App::format_display_version();
         wxStaticText* version = new wxStaticText(this, wxID_ANY, version_string.c_str(), wxDefaultPosition, wxDefaultSize);
         // TRN %s is the commit the application was built from
         wxStaticText* credits_string = new wxStaticText(this, wxID_ANY, wxString::Format(_L("Build %s"), build_commit_label), wxDefaultPosition, wxDefaultSize);
-        credits_string->SetFont(_build_string_font);
-        wxFont version_font = GetFont();
-        version_font = version_font.Scaled(1.85f); // SetPointSize(20) not works on macOS because it uses a 72 PPI reference
-        version->SetFont(version_font);
+        name->SetFont(GetFont().Scaled(1.85f));
+        credits_string->SetFont(Label::Body_12);
         version->SetForegroundColour(wxColour("#949494"));
         credits_string->SetForegroundColour(wxColour("#949494"));
         version->SetBackgroundColour(wxColour("#FFFFFF"));
         credits_string->SetBackgroundColour(wxColour("#FFFFFF"));
 
-        vesizer->Add(version, 0, wxRIGHT | wxALIGN_RIGHT, FromDIP(20));
-        vesizer->AddSpacer(FromDIP(5));
-        vesizer->Add(credits_string, 0, wxRIGHT | wxALIGN_RIGHT, FromDIP(20));
-        vesizer->Add(0, 0, 1, wxEXPAND, FromDIP(5));
+        vesizer->Add(name, 0, wxBOTTOM, FromDIP(5));
+        vesizer->Add(slogan, 0, wxBOTTOM, FromDIP(8));
+        vesizer->Add(version);
+        vesizer->Add(credits_string);
     }
 
     wxBoxSizer *text_sizer_horiz = new wxBoxSizer(wxHORIZONTAL);
@@ -287,6 +276,8 @@ AboutDialog::AboutDialog()
     text_sizer_horiz->Add( 0, 0, 0, wxLEFT, FromDIP(20));
 
     std::vector<wxString> text_list;
+    // TRN: %s is the application name.
+    text_list.push_back(wxString::Format(_L("%s is an open-source 3D printing slicer based on OrcaSlicer, licensed under the GNU AGPL v3."), SLIC3R_APP_FULL_NAME));
     text_list.push_back(_L("Open-source slicing stands on a tradition of collaboration and attribution. Slic3r, created by Alessandro Ranellucci and the RepRap community, laid the foundation. PrusaSlicer by Prusa Research built on that work, Bambu Studio forked from PrusaSlicer, and SuperSlicer extended it with community-driven enhancements. Each project carried the work of its predecessors forward, crediting those who came before."));
     text_list.push_back(_L("OrcaSlicer began in that same spirit, drawing from PrusaSlicer, BambuStudio, SuperSlicer, and CuraSlicer. But it has since grown far beyond its origins — introducing advanced calibration tools, precise wall and seam control and hundreds of other features."));
     text_list.push_back(_L("Today, OrcaSlicer is the most widely used and actively developed open-source slicer in the 3D printing community. Many of its innovations have been adopted by other slicers, making it a driving force for the entire industry."));
@@ -375,9 +366,7 @@ AboutDialog::AboutDialog()
     button_portions->Bind(wxEVT_BUTTON, &AboutDialog::onCopyrightBtn, this);
 
     wxGetApp().UpdateDlgDarkUI(this);
-	SetSizer(main_sizer);
-    Layout();
-    Fit();
+    SetSizerAndFit(main_sizer);
     CenterOnParent();
 }
 

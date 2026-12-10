@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Uno Slicer, fatiador 3D brasileiro de código aberto. Baixe a beta e conheça os modos Simplificado e Especialista, Letra caixa e Coasting inteligente.">
+  <meta name="theme-color" content="#081528">
+  <title>Uno Slicer | Um fatiador, para todos.</title>
+  <link rel="icon" href="assets/uno-mark.png" type="image/png">
+  <link rel="stylesheet" href="style.css?v=home3">
+  <script src="downloads.js?v=3" defer></script>
+</head>
+<body id="inicio">
+  <header class="top">
+    <div class="wrap top-inner">
+      <a class="brand" href="./"><img src="assets/uno-mark.png" width="36" height="36" alt=""> Uno Slicer</a>
+      <nav aria-label="Navegação principal">
+        <a href="#recursos">Recursos</a>
+        <a href="#sobre">Sobre</a>
+        <a class="nav-download" href="#downloads">Downloads</a>
+      </nav>
+    </div>
+  </header>
+  <main>
+    <section class="hero-section" aria-labelledby="titulo">
+      <div class="wrap hero">
+        <div class="hero-copy">
+          <h1 id="titulo">Uno <span>Slicer</span></h1>
+          <p class="tagline">Um fatiador, para todos.</p>
+          <p class="intro">Fatiador 3D gratuito e de código aberto, em português do Brasil. Do primeiro modelo aos ajustes de Especialista.</p>
+          <a class="button download-button" href="#downloads"><span aria-hidden="true">↓</span> Baixar Uno Slicer</a>
+          <div class="platform-area" id="downloads">
+            <p class="platform-label">Escolha seu sistema <span>0.1.0 Beta 1</span></p>
+            <ul class="platforms" aria-label="Sistemas operacionais">
+              <li><a class="platform" href="#windows"><strong>Windows</strong><span>x64 · EXE e ZIP</span></a></li>
+              <li><a class="platform" href="#macos"><strong>macOS</strong><span>Apple Silicon e Intel</span></a></li>
+              <li><a class="platform" href="#linux"><strong>Linux</strong><span>x86‑64 · AppImage</span></a></li>
+            </ul>
+          </div>
+        </div>
+        <figure class="preview">
+          <div class="preview-head"><img src="assets/uno-mark.png" width="26" height="26" alt=""><span>Visualizar fatiamento</span></div>
+          <img class="preview-image" src="assets/luminaria-fatiada.jpg" width="1448" height="1086" alt="Prévia ilustrada de uma luminária, com camadas turquesa, preenchimento âmbar e o contorno do topo em transparência.">
+          <figcaption><strong>Luminária em camadas</strong><span>Ilustração das trajetórias de impressão</span></figcaption>
+        </figure>
+      </div>
+    </section>
+    <section class="wrap downloads" aria-labelledby="titulo-downloads">
+      <div class="section-head">
+        <h2 id="titulo-downloads">Downloads da Beta 1</h2>
+        <p><a href="https://github.com/Maiquess/uno-slicer/releases/download/v0.1.0-beta.1/UnoSlicer-beta.1-source.tar.gz">Código-fonte</a> <span aria-hidden="true">·</span> <a href="https://github.com/Maiquess/uno-slicer/issues">Relatar um problema</a></p>
+      </div>
+      <div class="features">
+        <article id="windows">
+          <h3>Windows</h3>
+          <ul class="asset-list">
+            <li><a class="button asset-button" href="https://github.com/Maiquess/uno-slicer/releases/download/v0.1.0-beta.1/UnoSlicer-beta.1-Windows-x64-Setup.exe">Baixar instalador x64 (.exe)</a></li>
+            <li><a class="button asset-button asset-button-secondary" href="https://github.com/Maiquess/uno-slicer/releases/download/v0.1.0-beta.1/UnoSlicer-beta.1-Windows-x64.zip">Baixar ZIP portátil x64</a></li>
+          </ul>
+          <p>Use o instalador ou extraia o ZIP e abra <strong>Abrir Uno Slicer.cmd</strong>. Ambos usam perfis isolados da beta.</p>
+        </article>
+        <article id="macos">
+          <h3>macOS</h3>
+          <p>Pacotes DMG para Apple Silicon e Intel.</p>
+          <ul class="asset-list" aria-live="polite">
+            <li><button class="button asset-button" type="button" aria-describedby="macos-status" disabled>Baixar para macOS</button></li>
+          </ul>
+          <p id="macos-status"><a href="https://github.com/Maiquess/uno-slicer/releases/tag/v0.1.0-beta.1">Consultar disponibilidade no GitHub</a></p>
+        </article>
+        <article id="linux">
+          <h3>Linux</h3>
+          <p>AppImage para Linux x86‑64.</p>
+          <ul class="asset-list" aria-live="polite">
+            <li><button class="button asset-button" type="button" aria-describedby="linux-status" disabled>Baixar para Linux</button></li>
+          </ul>
+          <p id="linux-status"><a href="https://github.com/Maiquess/uno-slicer/releases/tag/v0.1.0-beta.1">Consultar disponibilidade no GitHub</a></p>
+        </article>
+      </div>
+      <p><a href="sha256-beta-1.txt">Verificar a integridade dos downloads (SHA-256)</a>. Compare o hash do arquivo baixado com o valor da lista.</p>
+    </section>
+    <section class="feature-section" id="recursos" aria-labelledby="titulo-recursos">
+      <div class="wrap">
+        <h2 id="titulo-recursos">Recursos adicionados ao Uno Slicer</h2>
+        <div class="features">
+          <article>
+            <h3>Modo Simplificado</h3>
+            <p>Exibe o essencial para preparar, fatiar e exportar. Simplifica a conexão Octo/Klipper, a seleção de perfis da impressora e os controles de temperatura do filamento.</p>
+          </article>
+          <article>
+            <h3>Modo Especialista</h3>
+            <p>Libera os ajustes adicionais do Uno, identificados por um sublinhado vermelho. O seletor global reúne cinco níveis e fica ao lado das ações de fatiamento e exportação.</p>
+          </article>
+          <article>
+            <h3>Gerador Letra caixa</h3>
+            <p>Gera perímetros sequenciais em bordas vazadas compatíveis. Escolha imprimir de fora para dentro ou de dentro para fora.</p>
+          </article>
+          <article>
+            <h3>Coasting inteligente</h3>
+            <p>Usa a pressão residual do bico para finalizar trajetórias selecionadas. Permite definir volume, velocidade e limites, e destaca os trechos de coasting na prévia.</p>
+          </article>
+          <article>
+            <h3>Deslocamento inteligente</h3>
+            <p>Planeja trajetórias internas para evitar retrações quando possível, com limites de desvio e distância das paredes. A prévia identifica os deslocamentos internos sem retração.</p>
+          </article>
+          <article>
+            <h3>Faixas de impressão por altura</h3>
+            <p>Aplica ajustes diferentes a trechos de uma peça. Edite os limites, copie as configurações entre faixas e confira os valores aplicados após fatiar.</p>
+          </article>
+          <article>
+            <h3>Chanfros para balanços</h3>
+            <p>Sugere chanfros localizados em balanços retangulares compatíveis. Veja o modelo original e o modificado e compare as estimativas de fatiamento antes de aplicar.</p>
+          </article>
+          <article>
+            <h3>Paredes inclinadas só com perímetros</h3>
+            <p>Evita o preenchimento sólido automático e os perímetros extras em paredes inclinadas elegíveis, preservando o preenchimento que sustenta topo e base.</p>
+          </article>
+          <article>
+            <h3>Reforço automático de detalhes</h3>
+            <p>Aumenta a densidade de preenchimento em regiões pequenas. O reforço é opcional e começa em 100% quando ativado com a configuração padrão.</p>
+          </article>
+          <article>
+            <h3>Controle de paredes, furos e costura</h3>
+            <p>Configure paredes internas contínuas, o mínimo de perímetros ao redor de furos, o rebaixo da costura em paredes redondas e os limites de largura para preencher vãos.</p>
+          </article>
+          <article>
+            <h3>Espessura alvo da parede</h3>
+            <p>Calcula uma largura de linha para aproximar a espessura desejada com a altura de camada e o número de paredes escolhidos.</p>
+          </article>
+          <article>
+            <h3>Pontes e paredes em balanço</h3>
+            <p>Controle a ancoragem da ponte, o fluxo do preenchimento sólido acima dela e a velocidade de todo o perímetro em balanço. Gere amostras para calibrar o fluxo de pontes.</p>
+          </article>
+          <article>
+            <h3>Preenchimento por região</h3>
+            <p>Ajuste a largura de preenchimento da primeira camada e controle a densidade e o padrão do preenchimento abaixo do topo.</p>
+          </article>
+          <article>
+            <h3>Organização da área de trabalho</h3>
+            <p>Remova a placa atual pela barra de ferramentas, ao lado de adicionar placa. Encontre a conexão e os perfis na aba Impressoras.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+    <section class="about wrap" id="sobre" aria-labelledby="titulo-sobre">
+      <div>
+        <h2 id="titulo-sobre">Desenvolvido no Brasil</h2>
+        <p>O Uno Slicer foi desenvolvido por <strong>Jair Maiques Pereira</strong>, brasileiro e fabricante de impressoras 3D.</p>
+        <a class="author-link" href="https://www.instagram.com/jairmaiquespereira/">Instagram @jairmaiquespereira</a>
+      </div>
+      <div>
+        <h3>Sobre o Uno Slicer</h3>
+        <p>Projeto de código aberto baseado no <a href="https://github.com/OrcaSlicer/OrcaSlicer">OrcaSlicer</a>, com recursos para quem imprime letras caixa e outras peças em 3D.</p>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap footer"><span>Uno Slicer</span><a href="#inicio">Voltar ao topo</a></footer>
+</body>
+</html>\n

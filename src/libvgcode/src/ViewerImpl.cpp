@@ -345,7 +345,13 @@ static const std::array<Color, size_t(EOptionType::COUNT)> DEFAULT_OPTIONS_COLOR
     { 193, 190,  99 }, // ToolChanges
     { 218, 148, 139 }, // ColorChanges
     {  82, 240, 131 }, // PausePrints
-    { 226, 210,  67 }  // CustomGCodes
+    { 226, 210,  67 }, // CustomGCodes
+#if VGCODE_ENABLE_COG_AND_TOOL_MARKERS
+    { 255, 255, 255 }, // CenterOfGravity
+    { 255, 255, 255 }, // ToolMarker
+#endif
+    { 246, 158, 220 }, // Coasting
+    {  27, 166, 144 }  // Combed travels
 } };
 
 #ifdef ENABLE_OPENGL_ES
@@ -1143,7 +1149,7 @@ void ViewerImpl::load(GCodeInputData&& gcode_data)
 
         for (size_t j = 0; j < TIME_MODES_COUNT; ++j) {
             m_total_time[j] += v.times[j];
-            if (v.type == EMoveType::Travel)
+            if (v.is_travel())
                 m_travels_time[j] += v.times[j];
         }
 
@@ -1329,7 +1335,7 @@ void ViewerImpl::update_enabled_entities()
         if (!m_valid_lines_bitset[i] && !v.is_option())
             continue;
         if (v.is_travel()) {
-            if (!m_settings.options_visibility[size_t(EOptionType::Travels)])
+            if (!m_settings.options_visibility[size_t(move_type_to_option(v.type))])
                 continue;
         }
         else if (v.is_wipe()) {
@@ -2022,7 +2028,12 @@ static bool is_visible(const PathVertex& v, const Settings& settings)
 void ViewerImpl::update_view_full_range()
 {
     const Interval& layers_range = m_layers.get_view_range();
-    const bool travels_visible = m_settings.options_visibility[size_t(EOptionType::Travels)];
+    const auto travel_visible = [this](const PathVertex &vertex) {
+        return vertex.is_travel() && m_settings.options_visibility[size_t(move_type_to_option(vertex.type))];
+    };
+    const bool travels_visible = m_settings.options_visibility[size_t(EOptionType::Travels)] ||
+                                 m_settings.options_visibility[size_t(EOptionType::Coasting)] ||
+                                 m_settings.options_visibility[size_t(EOptionType::CombedTravels)];
     const bool wipes_visible   = m_settings.options_visibility[size_t(EOptionType::Wipes)];
 
     // every vertex before m_layer_first_vertex[layers_range[0]] has a smaller layer_id, so the loop
@@ -2045,7 +2056,7 @@ void ViewerImpl::update_view_full_range()
         if (travels_visible || wipes_visible) {
             // if the global range starts with a travel/wipe move, extend it to the travel/wipe start
             while (first_it != m_vertices.begin() &&
-                   ((travels_visible && first_it->is_travel()) ||
+                   (travel_visible(*first_it) ||
                     (wipes_visible && first_it->is_wipe()))) {
                 --first_it;
             }
@@ -2083,7 +2094,7 @@ void ViewerImpl::update_view_full_range()
         if (travels_visible || wipes_visible) {
             // if the global range ends with a travel/wipe move, extend it to the travel/wipe end
             while (last_it != m_vertices.end() && last_it + 1 != m_vertices.end() &&
-                   ((travels_visible && last_it->is_travel() && (last_it + 1)->is_travel()) ||
+                   ((travel_visible(*last_it) && travel_visible(*(last_it + 1))) ||
                     (wipes_visible && last_it->is_wipe() && (last_it + 1)->is_wipe()))) {
                   ++last_it;
             }
@@ -2160,7 +2171,7 @@ void ViewerImpl::update_color_ranges()
             if (v.pressure_advance >= 0.0f)
                 m_pressure_advance_range.update(v.pressure_advance);
         }
-        if ((v.is_travel() && m_settings.options_visibility[size_t(EOptionType::Travels)]) ||
+        if ((v.is_travel() && m_settings.options_visibility[size_t(move_type_to_option(v.type))]) ||
             (v.is_wipe() && m_settings.options_visibility[size_t(EOptionType::Wipes)]) ||
              v.is_extrusion()) {
             m_speed_range.update(v.feedrate);

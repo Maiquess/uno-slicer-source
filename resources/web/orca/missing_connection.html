@@ -11,12 +11,31 @@
 <script type="text/javascript" src="../homepage/js/json2.js"></script>
 <script type="text/javascript" src="../homepage/js/globalapi.js"></script>
 <script type="text/javascript" src="../homepage/js/home.js"></script>
+<style>
+    .connect-printer {
+        display: inline-grid;
+        place-items: center;
+        width: 44px;
+        height: 44px;
+        border: 0;
+        border-radius: 50%;
+        background: #215e92;
+        color: #fff;
+        font: 28px/1 Arial, sans-serif;
+        cursor: pointer;
+    }
+    .connect-printer:hover { background: #194b77; }
+    .connect-printer:focus-visible { outline: 2px solid #2783ce; outline-offset: 3px; }
+</style>
 </head>
 <body onLoad="OnInit()">
     <div class="container">
+        <img src="../../images/UnoSlicerMark.png" alt="" width="96" style="height: auto;" />
         <h1 data-i18n="printer_connection">Printer Connection</h1>
         <p data-i18n="printer_connection_setup">Please set up your printer connection to view the device.</p>
-        <img src="setup_connection.gif" alt="Printer connection setup demonstration" style="max-width: 100%; height: auto; display: block;"/>
+        <span id="connect-printer-label" data-i18n="connect_printers" hidden>Connect printers</span>
+        <button type="button" class="connect-printer" aria-labelledby="connect-printer-label"
+                onclick="window.wx.postMessage('unoConnectPrinter')">+</button>
     </div>
 </body>
 </html>

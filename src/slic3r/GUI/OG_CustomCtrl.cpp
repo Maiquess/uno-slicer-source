@@ -19,6 +19,7 @@
 #include <wx/dcclient.h>
 #include <wx/dc.h>
 #include <wx/colour.h>
+#include <wx/pen.h>
 #include <cstddef>
 #include <string>
 #include <wx/settings.h>
@@ -366,6 +367,14 @@ void OG_CustomCtrl::OnPaint(wxPaintEvent&)
         if (!line.is_visible)
             continue;
         line.render(dc, h_pos, v_pos);
+        const auto &options = line.og_line.get_options();
+        if (!options.empty() && options.front().opt.mode == comExpertPlus) {
+            const wxPen pen = dc.GetPen();
+            dc.SetPen(wxPen(StateColor::darkModeColorFor("#C1353C"), FromDIP(2)));
+            const wxCoord underline_y = v_pos + line.height - FromDIP(1);
+            dc.DrawLine(h_pos, underline_y, GetClientSize().x - FromDIP(6), underline_y);
+            dc.SetPen(pen);
+        }
         v_pos += line.height;
     }
 }

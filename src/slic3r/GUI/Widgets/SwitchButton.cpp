@@ -2,6 +2,7 @@
 #include "Button.hpp"
 #include "Label.hpp"
 #include "StaticBox.hpp"
+#include "libslic3r/Config.hpp"
 
 #include "../wxExtensions.hpp"
 
@@ -286,10 +287,14 @@ ModeSwitchButton::ModeSwitchButton(wxWindow* parent, wxWindowID id)
     SetCursor(wxCursor(wxCURSOR_HAND));
     SetFont(Label::Body_12);
 
-    m_tooltips[0] = _L("Simple settings");
-    m_tooltips[1] = _L("Advanced settings");
-    m_tooltips[2] = _L("Expert settings");
-    m_tooltips[3] = _L("Developer mode") + "\n" + _L("Launch troubleshoot center") + "...";
+    static_assert(Slic3r::comBasic == 0 && Slic3r::comExpertPlus == selection_count - 1);
+    m_tooltips[Slic3r::comBasic] = _L("Basic settings");
+    m_tooltips[Slic3r::comSimple] = _L("Simple settings");
+    m_tooltips[Slic3r::comAdvanced] = _L("Advanced settings");
+    m_tooltips[Slic3r::comExpert] = _L("Expert settings");
+    // TRN: This is the highest regular visibility level, above the existing Expert level.
+    m_tooltips[Slic3r::comExpertPlus] = _L("Expert Plus settings");
+    m_dev_tooltip = _L("Developer mode") + "\n" + _L("Launch troubleshoot center") + "...";
 
     Bind(wxEVT_LEFT_DOWN, &ModeSwitchButton::mouseDown, this);
     Bind(wxEVT_LEFT_UP, &ModeSwitchButton::mouseReleased, this);
@@ -301,7 +306,7 @@ ModeSwitchButton::ModeSwitchButton(wxWindow* parent, wxWindowID id)
 
 void ModeSwitchButton::SetSelection(int selection)
 {
-    m_selection = std::clamp(selection, 0, 2);
+    m_selection = std::clamp(selection, 0, selection_count - 1);
     update_tooltip();
     Refresh();
 }
@@ -317,7 +322,7 @@ void ModeSwitchButton::SelectAndNotify(int selection)
 
 void ModeSwitchButton::Rescale()
 {
-    const wxSize button_size = FromDIP(wxSize(48, 18));
+    const wxSize button_size = FromDIP(wxSize(78, 18));
     SetMinSize(button_size);
     SetMaxSize(button_size);
     SetSize(button_size);
@@ -366,7 +371,7 @@ void ModeSwitchButton::doRender(wxDC& dc)
     dc.DrawRoundedRectangle(bounds, v_center);
 
     if (!m_dev_mode) {
-        double dot_dist = (bounds.width - bounds.height) * 0.50;
+        const double dot_dist = (bounds.width - bounds.height) / double(selection_count - 1);
 
         // Track
         dc.SetPen(wxPen(track_border.colorForStates(states), 1));
@@ -377,7 +382,11 @@ void ModeSwitchButton::doRender(wxDC& dc)
 
         // Dots
         dc.SetPen(*wxTRANSPARENT_PEN);
-        for (int idx = 0; idx < 3; ++idx) {
+        if (m_selection == Slic3r::comBasic || m_selection == Slic3r::comExpertPlus) {
+            dc.SetBrush(wxBrush(m_selection == Slic3r::comBasic ? wxColour("#278447") : wxColour("#C1353C")));
+            dc.DrawCircle(wxPoint(v_center + dot_dist * m_selection, v_center), v_center - 1);
+        }
+        for (int idx = 0; idx < selection_count; ++idx) {
             dc.SetBrush(wxBrush((idx <= m_selection ? dot_active : dot_dimmed).colorForStates(states)));
             dc.DrawCircle(wxPoint(v_center + dot_dist * idx, v_center), track_rc.height * (double)(idx == m_selection ? 0.32 : 0.16));
         }
@@ -461,26 +470,16 @@ void ModeSwitchButton::mouseCaptureLost(wxMouseCaptureLostEvent& event)
 
 int ModeSwitchButton::hit_test_selection(const wxPoint& point) const
 {
-    const int width = std::max(1, GetClientSize().x);
-    const int x = std::clamp(point.x, 0, width - 1);
-    return std::clamp((x * 3) / width, 0, 2);
-}
-
-wxRect ModeSwitchButton::thumb_rect_for(int selection) const
-{
-    const wxRect bounds = GetClientRect().Deflate(3);
-    const int thumb_diameter = std::max(FromDIP(10), bounds.height - FromDIP(2));
-    const int y = bounds.y + (bounds.height - thumb_diameter) / 2;
-
-    const int travel = std::max(0, bounds.width - thumb_diameter);
-    const int x = bounds.x + (travel * std::clamp(selection, 0, 2)) / 2;
-    return wxRect(x, y, thumb_diameter, thumb_diameter);
+    const wxSize size = GetClientSize();
+    const double distance = std::max(1, size.x - size.y) / double(selection_count - 1);
+    const int selection = int(std::lround((point.x - size.y / 2.0) / distance));
+    return std::clamp(selection, 0, selection_count - 1);
 }
 
 void ModeSwitchButton::update_tooltip()
 {
     if (m_dev_mode)
-        SetToolTip(m_tooltips[3]);
+        SetToolTip(m_dev_tooltip);
     else
         SetToolTip(m_tooltips[m_selection]);
 }

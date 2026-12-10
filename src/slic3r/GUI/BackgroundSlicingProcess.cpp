@@ -753,6 +753,18 @@ Print::ApplyStatus BackgroundSlicingProcess::apply(const Model& model, const Dyn
     // TODO: add partplate config
     DynamicPrintConfig new_config = config;
     new_config.apply(*m_current_plate->config());
+    if (m_print->technology() == ptFFF && GUI::wxGetApp().get_mode() == comBasic) {
+        // Basic uses a single temperature per heater. Keep first-layer overrides in the presets.
+        const auto copy_temperature = [&new_config](const std::string& regular_key, const std::string& first_layer_key) {
+            if (const ConfigOption* option = new_config.option(regular_key))
+                new_config.set_key_value(first_layer_key, option->clone());
+        };
+        copy_temperature("nozzle_temperature", "nozzle_temperature_initial_layer");
+        for (int bed = btDefault + 1; bed < btCount; ++bed) {
+            const auto type = static_cast<BedType>(bed);
+            copy_temperature(get_bed_temp_key(type), get_bed_temp_1st_layer_key(type));
+        }
+    }
     Print::ApplyStatus invalidated = m_print->apply(model, new_config);
 
     // Orca: prevent resetting under gcode viewer mode

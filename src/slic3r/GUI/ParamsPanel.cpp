@@ -43,16 +43,6 @@
 namespace Slic3r {
 namespace GUI {
 
-namespace
-{
-int mode_to_selection(ConfigOptionMode mode)
-{
-    return mode == comExpert ? 2 :
-           mode == comAdvanced ? 1 :
-           0;
-}
-}
-
 
 TipsDialog::TipsDialog(wxWindow *parent, const wxString &title, const wxString &description, std::string app_key, long style,std::map<wxStandardID,wxString> option_map)
     : DPIDialog(parent, wxID_ANY, title, wxDefaultPosition, wxDefaultSize, wxCAPTION | wxCLOSE_BOX),
@@ -279,7 +269,7 @@ ParamsPanel::ParamsPanel( wxWindow* parent, wxWindowID id, const wxPoint& pos, c
 
         m_process_icon = new ScalableButton(m_top_panel, wxID_ANY, "process");
 
-        m_title_label = new Label(m_top_panel, _L("Process"));
+        m_title_label = new Label(m_top_panel, _L_CONTEXT("Print settings", "Sidebar heading"));
 
         //int width, height;
         // BBS: new layout
@@ -289,20 +279,6 @@ ParamsPanel::ParamsPanel( wxWindow* parent, wxWindowID id, const wxPoint& pos, c
         //m_mode_region->GetSize(&width, &height);
         m_tips_arrow = new ScalableButton(m_top_panel, wxID_ANY, "tips_arrow");
         m_tips_arrow->Hide();
-
-        m_mode_icon = new ScalableButton(m_top_panel, wxID_ANY, "advanced"); // ORCA
-        m_mode_icon->Bind(wxEVT_BUTTON, [this](wxCommandEvent e) {
-            if (wxGetApp().get_mode() == comDevelop || m_mode_view == nullptr)
-                return; // prevent change on dev mode
-
-            const int selection = m_mode_view->GetSelection();
-            m_mode_view->SelectAndNotify((selection + 1) % 3);
-        });
-        m_mode_icon->SetToolTip(_L("Cycle settings visibility"));
-        m_mode_view = new ModeSwitchButton(m_top_panel);
-        bool isDevMode = wxGetApp().get_mode() == comDevelop;
-        m_mode_view->SetSelection(mode_to_selection(isDevMode ? comExpert : wxGetApp().get_saved_mode()));
-        m_mode_view->SetDevMode(isDevMode);
 
         // BBS: new layout
         //m_search_btn = new ScalableButton(m_top_panel, wxID_ANY, "search", wxEmptyString, wxDefaultSize, wxDefaultPosition, wxBU_EXACTFIT | wxNO_BORDER, true);
@@ -434,20 +410,20 @@ void ParamsPanel::create_layout()
     m_left_sizer->SetMinSize( wxSize(40 * em_unit(this), -1 ) );
 
     if (m_top_panel) {
-        m_mode_sizer = new wxBoxSizer( wxHORIZONTAL );
-        m_mode_sizer->Add(m_process_icon, 0, wxALIGN_CENTER | wxLEFT , FromDIP(SidebarProps::TitlebarMargin()));
-        m_mode_sizer->Add(m_title_label , 0, wxALIGN_CENTER | wxLEFT , FromDIP(SidebarProps::ElementSpacing()));
-        m_mode_sizer->Add(m_mode_region , 0, wxALIGN_CENTER | wxLEFT , FromDIP(SidebarProps::WideSpacing()));
-        m_mode_sizer->Add(m_tips_arrow  , 0, wxALIGN_CENTER | wxLEFT , FromDIP(SidebarProps::ElementSpacing()));
-        m_mode_sizer->AddSpacer(FromDIP(SidebarProps::IconSpacing())); // ensure there is spacing after control when sidebar has less width
-        m_mode_sizer->AddStretchSpacer();
-        m_mode_sizer->Add(m_mode_icon   , 0, wxALIGN_CENTER | wxRIGHT, FromDIP(SidebarProps::ElementSpacing()));
-        m_mode_sizer->Add(m_mode_view   , 0, wxALIGN_CENTER | wxRIGHT, FromDIP(SidebarProps::WideSpacing()));
-        m_mode_sizer->Add(m_setting_btn , 0, wxALIGN_CENTER | wxRIGHT, FromDIP(SidebarProps::WideSpacing()));
-        m_mode_sizer->Add(m_compare_btn , 0, wxALIGN_CENTER | wxRIGHT, FromDIP(SidebarProps::TitlebarMargin()));
-        //m_mode_sizer->Add( m_search_btn, 0, wxALIGN_CENTER );
-        //m_mode_sizer->AddSpacer(16);
-        m_mode_sizer->SetMinSize(-1, FromDIP(30));
+        m_mode_sizer = new wxBoxSizer(wxVERTICAL);
+        auto* heading = new wxBoxSizer(wxHORIZONTAL);
+        heading->Add(m_process_icon, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(SidebarProps::TitlebarMargin()));
+        heading->Add(m_title_label, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(SidebarProps::ElementSpacing()));
+        heading->SetMinSize(-1, FromDIP(26));
+        m_mode_sizer->Add(heading, 0, wxEXPAND);
+
+        auto* actions = new wxBoxSizer(wxHORIZONTAL);
+        actions->Add(m_mode_region, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(SidebarProps::TitlebarMargin()));
+        actions->Add(m_tips_arrow, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(SidebarProps::ElementSpacing()));
+        actions->AddStretchSpacer();
+        actions->Add(m_setting_btn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(SidebarProps::WideSpacing()));
+        actions->Add(m_compare_btn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(SidebarProps::TitlebarMargin()));
+        m_mode_sizer->Add(actions, 0, wxEXPAND | wxBOTTOM, FromDIP(4));
         m_top_panel->SetSizer(m_mode_sizer);
         //m_left_sizer->Add( m_top_panel, 0, wxEXPAND );
     }
@@ -685,32 +661,9 @@ bool ParamsPanel::is_active_and_shown_tab(wxPanel* tab)
 
 void ParamsPanel::update_mode()
 {
-    int app_mode = Slic3r::GUI::wxGetApp().get_mode();
-    auto sync_mode_view = [&](ModeSwitchButton* mode_view) {
-        if (mode_view == nullptr)
-            return;
-
-        if (app_mode == comDevelop) {
-            mode_view->SetSelection(mode_to_selection(comExpert));
-            mode_view->SetDevMode(true);
-            return;
-        }
-
-        mode_view->SetSelection(mode_to_selection(Slic3r::GUI::wxGetApp().get_saved_mode()));
-        if (mode_view->GetDevMode())
-            mode_view->SetDevMode(false);
-    };
-
-    sync_mode_view(m_mode_view);
-    sync_mode_view(m_current_tab ? dynamic_cast<Tab*>(m_current_tab)->m_mode_view : nullptr);
-
-    auto sync_mode_icon = [&](ScalableButton* mode_icon) {
-        if (mode_icon == nullptr)
-            return;
-        mode_icon->Show(app_mode != comDevelop);
-    };
-    sync_mode_icon(m_mode_icon);
-    sync_mode_icon(m_current_tab ? dynamic_cast<Tab*>(m_current_tab)->m_mode_icon : nullptr);
+    const bool printer_profile_only = wxGetApp().get_mode() == comBasic && m_current_tab && m_current_tab == m_tab_printer;
+    if (m_page_view && m_page_view->Show(!printer_profile_only))
+        m_page_view->GetParent()->Layout();
 }
 
 void ParamsPanel::msw_rescale()
@@ -725,11 +678,6 @@ void ParamsPanel::msw_rescale()
         m_mode_sizer->SetMinSize(-1, 3 * em_unit(this));
     if (m_mode_region)
         ((SwitchButton* )m_mode_region)->Rescale();
-    if (m_mode_icon) m_mode_icon->msw_rescale();
-    if (m_mode_view)
-    {
-        m_mode_view->Rescale();
-    }
     for (auto tab : {m_tab_print, m_tab_print_plate, m_tab_print_object, m_tab_print_part, m_tab_print_layer, m_tab_filament, m_tab_printer}) {
         if (tab) dynamic_cast<Tab*>(tab)->msw_rescale();
     }
@@ -823,16 +771,6 @@ void ParamsPanel::delete_subwindows()
         m_mode_region = nullptr;
     }
 
-    if (m_mode_view)
-    {
-        m_mode_view = nullptr;
-    }
-
-    if (m_mode_icon) // ORCA m_title_view replacement
-    {
-        delete m_mode_icon;
-        m_mode_icon = nullptr;
-    }
 
     if (m_search_btn)
     {

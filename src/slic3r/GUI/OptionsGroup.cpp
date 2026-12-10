@@ -31,6 +31,7 @@
 #include <wx/numformatter.h>
 #include <boost/algorithm/string/split.hpp>
 #include <boost/algorithm/string/classification.hpp>
+#include <boost/algorithm/string/predicate.hpp>
 #include "libslic3r/Exception.hpp"
 #include "slic3r/plugin/PluginManager.hpp"
 #include "I18N.hpp"
@@ -723,7 +724,23 @@ void ConfigOptionsGroup::on_change_OG(const t_config_option_key& opt_id, const b
         auto itOption              = it->second;
         const std::string& opt_key = itOption.first;
         int opt_index              = itOption.second;
-        this->change_opt_value(opt_key, value, opt_index == -1 ? 0 : opt_index);
+        const int value_index = opt_index == -1 ? 0 : opt_index;
+
+        // Keep equal temperatures linked while preserving a distinct first-layer override.
+        std::string first_layer_key;
+        if (config_type() == Preset::TYPE_FILAMENT) {
+            if (opt_key == "nozzle_temperature")
+                first_layer_key = "nozzle_temperature_initial_layer";
+            else if (boost::algorithm::ends_with(opt_key, "_plate_temp"))
+                first_layer_key = opt_key + "_initial_layer";
+        }
+        const bool temperatures_linked = !first_layer_key.empty() && m_config->has(first_layer_key) &&
+            m_config->opt_int(first_layer_key, value_index) == m_config->opt_int(opt_key, value_index);
+        this->change_opt_value(opt_key, value, value_index);
+        if (temperatures_linked) {
+            this->change_opt_value(first_layer_key, value, value_index);
+            set_value(first_layer_key + opt_id.substr(opt_key.size()), value);
+        }
     }
 
     OptionsGroup::on_change_OG(opt_id, value);

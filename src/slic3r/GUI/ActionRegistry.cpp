@@ -320,8 +320,10 @@ SettingText setting_text(const std::wstring& def_label, const std::string& displ
 const char* mode_key(ConfigOptionMode mode)
 {
     switch (mode) {
+    case comBasic: return "basic";
     case comAdvanced: return "advanced";
     case comExpert: return "expert";
+    case comExpertPlus: return "expert_plus";
     case comDevelop: return "develop";
     default: return "simple";
     }

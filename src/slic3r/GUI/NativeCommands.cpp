@@ -229,6 +229,10 @@ std::vector<NativeCommand> build_command_catalog()
     });
 
     // ---- Mode ----
+    add_with_icon("mode_basic", L("Mode: Basic"), L("Mode"), "advanced", [](const std::string&) {
+        wxGetApp().set_mode(comBasic);
+        return AppActionRunResult{AppActionRunResult::Level::Success};
+    });
     add_with_icon("mode_simple", L("Mode: Simple"), L("Mode"), "advanced", [](const std::string&) {
         wxGetApp().set_mode(comSimple);
         return AppActionRunResult{AppActionRunResult::Level::Success};
@@ -239,6 +243,11 @@ std::vector<NativeCommand> build_command_catalog()
     });
     add_with_icon("mode_expert", L("Mode: Expert"), L("Mode"), "advanced", [](const std::string&) {
         wxGetApp().set_mode(comExpert);
+        return AppActionRunResult{AppActionRunResult::Level::Success};
+    });
+    // TRN: This is the highest regular visibility level, above the existing Expert level.
+    add_with_icon("mode_expert_plus", L("Mode: Expert Plus"), L("Mode"), "advanced", [](const std::string&) {
+        wxGetApp().set_mode(comExpertPlus);
         return AppActionRunResult{AppActionRunResult::Level::Success};
     });
     // Mirrors Preferences > Developer > Developer mode: flip the flag, persist, refresh the UI.
@@ -619,7 +628,7 @@ std::vector<NativeCommand> build_command_catalog()
         wxGetApp().check_new_version_sf(true, 1);
         return AppActionRunResult{AppActionRunResult::Level::Success};
     });
-    add_with_icon("help_about", L("About OrcaSlicer"), L("Help"), "OrcaSlicer_gradient_circle", [](const std::string&) {
+    add_with_icon("help_about", L("About Uno Slicer"), L("Help"), "UnoSlicer.png", [](const std::string&) {
         Slic3r::GUI::about();
         return AppActionRunResult{AppActionRunResult::Level::Success};
     });

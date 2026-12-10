@@ -2,7 +2,7 @@
 <component type="desktop">
     <id>com.orcaslicer.OrcaSlicer</id>
     <launchable type="desktop-id">com.orcaslicer.OrcaSlicer.desktop</launchable>
-    <name>OrcaSlicer</name>
+    <name>Uno Slicer</name>
     <summary>Get even more perfect prints!</summary>
     <developer id="com.orcaslicer">
         <name>SoftFever</name>
@@ -33,12 +33,12 @@
         </screenshot>
     </screenshots>
     <description>
-        <p>OrcaSlicer is a powerful, free and open-source 3D printer slicer with cutting-edge
+        <p>Uno Slicer is a free, open-source 3D printer slicer based on OrcaSlicer, with
             features for FDM printing. It supports a wide range of printers from manufacturers
             including Bambu Lab, Prusa, Voron, Creality, and many more.</p>
         <p>Key features include advanced calibration tools, adaptive layer heights, tree supports,
             multi-material support, and an intuitive interface for both beginners and experts.
-            OrcaSlicer also provides built-in network printing capabilities for compatible printers.</p>
+            Uno Slicer also provides built-in network printing capabilities for compatible printers.</p>
     </description>
     <branding>
         <color type="primary" scheme_preference="light">#009688</color>

@@ -2609,140 +2609,141 @@ void PartPlate::render_icons(bool bottom, bool only_name, int hover_id)
             else
                 render_icon_texture(m_del_icon.model, m_partplate_list->m_del_texture);
 
-            if (hover_id == 2) {
-                render_icon_texture(m_orient_icon.model, m_partplate_list->m_orient_hovered_texture);
-                set_hover_tooltip(_u8L("Auto orient objects on current plate"));
-            }
-            else
-                render_icon_texture(m_orient_icon.model, m_partplate_list->m_orient_texture);
-
-            if (hover_id == 3) {
-                render_icon_texture(m_arrange_icon.model, m_partplate_list->m_arrange_hovered_texture);
-                set_hover_tooltip(_u8L("Arrange objects on current plate"));
-            }
-            else
-                render_icon_texture(m_arrange_icon.model, m_partplate_list->m_arrange_texture);
-
-            if (hover_id == 4) {
-                if (this->is_locked()) {
-                    render_icon_texture(m_lock_icon.model,
-                                        m_partplate_list->m_locked_hovered_texture);
-                    set_hover_tooltip(_u8L("Unlock current plate"));
-                }
-                else {
-                    render_icon_texture(m_lock_icon.model,
-                                        m_partplate_list->m_lockopen_hovered_texture);
-                    set_hover_tooltip(_u8L("Lock current plate"));
-                }
-            } else {
-                if (this->is_locked())
-                    render_icon_texture(m_lock_icon.model, m_partplate_list->m_locked_texture);
-                else
-                    render_icon_texture(m_lock_icon.model, m_partplate_list->m_lockopen_texture);
-            }
-
-            PresetBundle* preset = wxGetApp().preset_bundle;
-            bool dual_bbl = (preset->is_bbl_vendor() && preset->get_printer_extruder_count() == 2);
-            if (dual_bbl) {
-                if (hover_id == PLATE_FILAMENT_MAP_ID){
-                    render_icon_texture(m_plate_filament_map_icon.model, m_partplate_list->m_plate_set_filament_map_hovered_texture);
-                    set_hover_tooltip(_u8L("Filament grouping"));
-                } else
-                    render_icon_texture(m_plate_filament_map_icon.model, m_partplate_list->m_plate_set_filament_map_texture);
-            }
-
-			if (hover_id == 6) {
+            if (hover_id == 6) {
                 render_icon_texture(m_plate_name_edit_icon.model, m_partplate_list->m_plate_name_edit_hovered_texture);
                 set_hover_tooltip(_u8L("Edit current plate name"));
-			}
-			else
+            }
+            else
                 render_icon_texture(m_plate_name_edit_icon.model, m_partplate_list->m_plate_name_edit_texture);
 
-			if (hover_id == 7) {
-                render_icon_texture(m_move_front_icon.model, m_partplate_list->m_move_front_hovered_texture);
-                set_hover_tooltip(_u8L("Move plate to the front"));
-            } else
-                render_icon_texture(m_move_front_icon.model, m_partplate_list->m_move_front_texture);
+            if (wxGetApp().get_mode() != comBasic) {
+                if (hover_id == 2) {
+                    render_icon_texture(m_orient_icon.model, m_partplate_list->m_orient_hovered_texture);
+                    set_hover_tooltip(_u8L("Auto orient objects on current plate"));
+                }
+                else
+                    render_icon_texture(m_orient_icon.model, m_partplate_list->m_orient_texture);
 
-            // IDEX/IQEX mode icon — only when is_imex is active
-            {
-                PresetBundle* pb = wxGetApp().preset_bundle;
-                auto* is_imex_opt = pb ? pb->printers.get_edited_preset().config.option<ConfigOptionBool>("is_imex") : nullptr;
-                if (is_imex_opt && is_imex_opt->value) {
-                    // The icon shows the mode the plate slices as, the one its ghosts follow.
-                    std::string  active_tools;
-                    int          primary_phys = -1;
-                    const size_t kind = size_t(resolve_active_mode_tools(active_tools, primary_phys) ?
-                                                   imex_mode_kind(active_tools) :
-                                                   ImexModeKind::Primary);
-                    // Both the mode name and the conflict warning describe the same hovered icon,
-                    // and set_hover_tooltip records one string per frame, so they are composed here.
-                    std::string hover_tip;
-                    if (hover_id == (int)PLATE_IMEX_MODE_ID) {
-                        render_icon_texture(m_imex_mode_icon.model, m_partplate_list->m_imex_mode_hovered_textures[kind]);
-                        // The stored value, not the resolved one: this line carries the click
-                        // affordances, and the menu checkmark and the left-click cycle both act
-                        // on what the plate stores. Reporting the inherited mode here would leave
-                        // one control saying three different things. Where they differ -- a plate
-                        // on Primary under a process preset that names a mode, which is what
-                        // actually slices -- the inherited mode is named after it, so the tooltip
-                        // still tells the user what this plate will print as.
-                        std::string cur = get_imex_mode();
-                        const std::string effective = get_effective_imex_mode();
-                        if (cur == kImexPrimaryMode) cur = _u8L("Primary");
-                        // One format string, not two catalog fragments concatenated around a
-                        // runtime value: translators need to move the mode name within the
-                        // sentence, and the space-padded fragments were untranslatable alone.
-                        //
-                        // Guarded because this runs on the paint path: boost::format throws if a
-                        // TRANSLATED string drops or malforms %1%, and an exception escaping here
-                        // would take down the frame rather than show a wrong tooltip. The English
-                        // literal is the fallback and cannot itself throw.
-                        if (effective != get_imex_mode()) {
-                            try {
-                                // TRN Plate icon tooltip. %1% is the plate's IDEX/IQEX mode, %2% the mode its process preset sets.
-                                hover_tip = (boost::format(_u8L("IDEX/IQEX mode: %1% (process preset: %2%) (left-click to cycle, right-click for menu)")) % cur % effective).str();
-                            } catch (const std::exception&) {
-                                hover_tip = (boost::format("IDEX/IQEX mode: %1% (process preset: %2%) (left-click to cycle, right-click for menu)") % cur % effective).str();
+                if (hover_id == 3) {
+                    render_icon_texture(m_arrange_icon.model, m_partplate_list->m_arrange_hovered_texture);
+                    set_hover_tooltip(_u8L("Arrange objects on current plate"));
+                }
+                else
+                    render_icon_texture(m_arrange_icon.model, m_partplate_list->m_arrange_texture);
+
+                if (hover_id == 4) {
+                    if (this->is_locked()) {
+                        render_icon_texture(m_lock_icon.model,
+                                            m_partplate_list->m_locked_hovered_texture);
+                        set_hover_tooltip(_u8L("Unlock current plate"));
+                    }
+                    else {
+                        render_icon_texture(m_lock_icon.model,
+                                            m_partplate_list->m_lockopen_hovered_texture);
+                        set_hover_tooltip(_u8L("Lock current plate"));
+                    }
+                } else {
+                    if (this->is_locked())
+                        render_icon_texture(m_lock_icon.model, m_partplate_list->m_locked_texture);
+                    else
+                        render_icon_texture(m_lock_icon.model, m_partplate_list->m_lockopen_texture);
+                }
+
+                PresetBundle* preset = wxGetApp().preset_bundle;
+                bool dual_bbl = (preset->is_bbl_vendor() && preset->get_printer_extruder_count() == 2);
+                if (dual_bbl) {
+                    if (hover_id == PLATE_FILAMENT_MAP_ID){
+                        render_icon_texture(m_plate_filament_map_icon.model, m_partplate_list->m_plate_set_filament_map_hovered_texture);
+                        set_hover_tooltip(_u8L("Filament grouping"));
+                    } else
+                        render_icon_texture(m_plate_filament_map_icon.model, m_partplate_list->m_plate_set_filament_map_texture);
+                }
+                if (hover_id == 7) {
+                    render_icon_texture(m_move_front_icon.model, m_partplate_list->m_move_front_hovered_texture);
+                    set_hover_tooltip(_u8L("Move plate to the front"));
+                } else
+                    render_icon_texture(m_move_front_icon.model, m_partplate_list->m_move_front_texture);
+
+                // IDEX/IQEX mode icon — only when is_imex is active
+                {
+                    PresetBundle* pb = wxGetApp().preset_bundle;
+                    auto* is_imex_opt = pb ? pb->printers.get_edited_preset().config.option<ConfigOptionBool>("is_imex") : nullptr;
+                    if (is_imex_opt && is_imex_opt->value) {
+                        // The icon shows the mode the plate slices as, the one its ghosts follow.
+                        std::string  active_tools;
+                        int          primary_phys = -1;
+                        const size_t kind = size_t(resolve_active_mode_tools(active_tools, primary_phys) ?
+                                                       imex_mode_kind(active_tools) :
+                                                       ImexModeKind::Primary);
+                        // Both the mode name and the conflict warning describe the same hovered icon,
+                        // and set_hover_tooltip records one string per frame, so they are composed here.
+                        std::string hover_tip;
+                        if (hover_id == (int)PLATE_IMEX_MODE_ID) {
+                            render_icon_texture(m_imex_mode_icon.model, m_partplate_list->m_imex_mode_hovered_textures[kind]);
+                            // The stored value, not the resolved one: this line carries the click
+                            // affordances, and the menu checkmark and the left-click cycle both act
+                            // on what the plate stores. Reporting the inherited mode here would leave
+                            // one control saying three different things. Where they differ -- a plate
+                            // on Primary under a process preset that names a mode, which is what
+                            // actually slices -- the inherited mode is named after it, so the tooltip
+                            // still tells the user what this plate will print as.
+                            std::string cur = get_imex_mode();
+                            const std::string effective = get_effective_imex_mode();
+                            if (cur == kImexPrimaryMode) cur = _u8L("Primary");
+                            // One format string, not two catalog fragments concatenated around a
+                            // runtime value: translators need to move the mode name within the
+                            // sentence, and the space-padded fragments were untranslatable alone.
+                            //
+                            // Guarded because this runs on the paint path: boost::format throws if a
+                            // TRANSLATED string drops or malforms %1%, and an exception escaping here
+                            // would take down the frame rather than show a wrong tooltip. The English
+                            // literal is the fallback and cannot itself throw.
+                            if (effective != get_imex_mode()) {
+                                try {
+                                    // TRN Plate icon tooltip. %1% is the plate's IDEX/IQEX mode, %2% the mode its process preset sets.
+                                    hover_tip = (boost::format(_u8L("IDEX/IQEX mode: %1% (process preset: %2%) (left-click to cycle, right-click for menu)")) % cur % effective).str();
+                                } catch (const std::exception&) {
+                                    hover_tip = (boost::format("IDEX/IQEX mode: %1% (process preset: %2%) (left-click to cycle, right-click for menu)") % cur % effective).str();
+                                }
+                            } else {
+                                try {
+                                    hover_tip = (boost::format(_u8L("IDEX/IQEX mode: %1% (left-click to cycle, right-click for menu)")) % cur).str();
+                                } catch (const std::exception&) {
+                                    hover_tip = (boost::format("IDEX/IQEX mode: %1% (left-click to cycle, right-click for menu)") % cur).str();
+                                }
                             }
                         } else {
-                            try {
-                                hover_tip = (boost::format(_u8L("IDEX/IQEX mode: %1% (left-click to cycle, right-click for menu)")) % cur).str();
-                            } catch (const std::exception&) {
-                                hover_tip = (boost::format("IDEX/IQEX mode: %1% (left-click to cycle, right-click for menu)") % cur).str();
-                            }
+                            render_icon_texture(m_imex_mode_icon.model, m_partplate_list->m_imex_mode_textures[kind]);
                         }
-                    } else {
-                        render_icon_texture(m_imex_mode_icon.model, m_partplate_list->m_imex_mode_textures[kind]);
+                        // Warning badge: IMEX parallel mode active alongside multi-material objects
+                        if (has_imex_multimaterial_conflict()) {
+                            render_icon_texture(m_imex_warn_icon, m_partplate_list->m_imex_warn_texture);
+                            // The warning joins the mode line rather than replacing it: one hover
+                            // records one string, and the mode name carries the click affordances.
+                            if (hover_id == (int)PLATE_IMEX_MODE_ID)
+                                hover_tip += (hover_tip.empty() ? "" : "\n\n") +
+                                             _u8L("Warning: this plate uses a parallel IDEX/IQEX mode with multi-material objects. Proceed with caution — verify your G-code handles this combination correctly.");
+                        }
+                        if (!hover_tip.empty())
+                            set_hover_tooltip(hover_tip);
                     }
-                    // Warning badge: IMEX parallel mode active alongside multi-material objects
-                    if (has_imex_multimaterial_conflict()) {
-                        render_icon_texture(m_imex_warn_icon, m_partplate_list->m_imex_warn_texture);
-                        // The warning joins the mode line rather than replacing it: one hover
-                        // records one string, and the mode name carries the click affordances.
-                        if (hover_id == (int)PLATE_IMEX_MODE_ID)
-                            hover_tip += (hover_tip.empty() ? "" : "\n\n") +
-                                         _u8L("Warning: this plate uses a parallel IDEX/IQEX mode with multi-material objects. Proceed with caution — verify your G-code handles this combination correctly.");
-                    }
-                    if (!hover_tip.empty())
-                        set_hover_tooltip(hover_tip);
                 }
-            }
 
-			if (m_partplate_list->render_plate_settings) {
-				bool has_plate_settings = get_bed_type() != BedType::btDefault || get_print_seq() != PrintSequence::ByDefault || !get_first_layer_print_sequence().empty() || !get_other_layers_print_sequence().empty() || has_spiral_mode_config();
-                if (hover_id == 5) {
-                    if (!has_plate_settings)
-                        render_icon_texture(m_plate_settings_icon.model, m_partplate_list->m_plate_settings_hovered_texture);
-                    else
-                        render_icon_texture(m_plate_settings_icon.model, m_partplate_list->m_plate_settings_changed_hovered_texture);
+                if (m_partplate_list->render_plate_settings) {
+                    bool has_plate_settings = get_bed_type() != BedType::btDefault || get_print_seq() != PrintSequence::ByDefault || !get_first_layer_print_sequence().empty() || !get_other_layers_print_sequence().empty() || has_spiral_mode_config();
+                    if (hover_id == 5) {
+                        if (!has_plate_settings)
+                            render_icon_texture(m_plate_settings_icon.model, m_partplate_list->m_plate_settings_hovered_texture);
+                        else
+                            render_icon_texture(m_plate_settings_icon.model, m_partplate_list->m_plate_settings_changed_hovered_texture);
 
-                    set_hover_tooltip(_u8L("Customize current plate"));
-                } else {
-                    if (!has_plate_settings)
-                        render_icon_texture(m_plate_settings_icon.model, m_partplate_list->m_plate_settings_texture);
-                    else
-                        render_icon_texture(m_plate_settings_icon.model, m_partplate_list->m_plate_settings_changed_texture);
+                        set_hover_tooltip(_u8L("Customize current plate"));
+                    } else {
+                        if (!has_plate_settings)
+                            render_icon_texture(m_plate_settings_icon.model, m_partplate_list->m_plate_settings_texture);
+                        else
+                            render_icon_texture(m_plate_settings_icon.model, m_partplate_list->m_plate_settings_changed_texture);
+                    }
                 }
             }
 

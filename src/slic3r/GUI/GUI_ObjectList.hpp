@@ -2,6 +2,7 @@
 #define slic3r_GUI_ObjectList_hpp_
 
 #include <cstdint>
+#include <optional>
 #include <cstddef>
 #include <functional>
 #include <map>
@@ -20,6 +21,7 @@
 #include <wx/window.h>
 
 #include "Event.hpp"
+#include "libslic3r/ObjectID.hpp"
 #include "ObjectDataViewModel.hpp"
 
 #include "libslic3r/PrintConfig.hpp"
@@ -394,6 +396,7 @@ public:
     // Remove objects/sub-object from the list
     void remove();
     void del_layer_range(const t_layer_height_range& range);
+    void refresh_process_height_ranges(int obj_idx, const t_layer_height_range &selected);
     // Add a new layer height after the current range if possible.
     // The current range is shortened and the new range is entered after the shortened current range if it fits.
     // If no range fits after the current range, then no range is inserted.
@@ -491,6 +494,7 @@ public:
     void toggle_printable_state();
     void toggle_auto_drop();
     void enable_layers_editing();
+    void split_process_at_height(wxWindow *canvas);
 
     //BBS: remove const qualifier
     void set_extruder_for_selected_items(const int extruder);

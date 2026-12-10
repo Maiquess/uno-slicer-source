@@ -54,7 +54,6 @@
 #include "Widgets/ComboBox.hpp"
 
 class TabCtrl;
-class ModeSwitchButton;
 class SwitchButton;
 class MultiSwitchButton;
 
@@ -326,8 +325,6 @@ public:
     // 3. propagate changed configuration to the Plater when (m_update_cnt == 0) only
     int                 m_update_cnt = 0;
 
-	ModeSwitchButton *m_mode_view = nullptr;
-	ScalableButton* m_mode_icon = nullptr; // ORCA m_static_title replacement
     wxSizer *       m_variant_sizer   = nullptr;
     MultiSwitchButton *  m_extruder_switch = nullptr;
     MultiSwitchButton *  m_variant_combo   = nullptr;

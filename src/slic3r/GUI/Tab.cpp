@@ -6,6 +6,7 @@
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/BeltTransform.hpp"
 #include "libslic3r/FilamentMixer.hpp"
+#include "libslic3r/Flow.hpp"
 #include "libslic3r/Utils.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/PublishSettings.hpp"
@@ -63,6 +64,7 @@
 #include <wx/dynarray.h>
 #include <wx/scrolwin.h>
 #include <wx/sizer.h>
+#include <wx/validate.h>
 
 #include <wx/bmpcbox.h>
 #include <wx/bmpbuttn.h>
@@ -74,6 +76,7 @@
 #include <wx/imaglist.h>
 #include <wx/settings.h>
 #include <wx/filedlg.h>
+#include <wx/textdlg.h>
 
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/algorithm/string/replace.hpp>
@@ -129,16 +132,6 @@ namespace Slic3r {
 t_config_option_keys deep_diff(const ConfigBase &config_this, const ConfigBase &config_other, bool strict = true);
 
 namespace GUI {
-
-namespace
-{
-int mode_to_selection(ConfigOptionMode mode)
-{
-    return mode == comExpert ? 2 :
-           mode == comAdvanced ? 1 :
-           0;
-}
-}
 
 #define DISABLE_UNDO_SYS
 
@@ -403,11 +396,12 @@ void Tab::create_preset_tab()
          Freeze();
         if (m_presets_choice) m_presets_choice->Show();
 
-        m_btn_save_preset->Show();
-        m_btn_delete_preset->Show(); // ORCA: fixes delete preset button visible while search box focused
-        m_undo_btn->Show();          // ORCA: fixes revert preset button visible while search box focused
-        m_btn_search->Show();
+        const bool can_edit = m_type != Preset::TYPE_PRINTER || m_mode != comBasic;
+        m_btn_save_preset->Show(can_edit);
+        m_undo_btn->Show(can_edit);
+        m_btn_search->Show(can_edit);
         m_search_item->Hide();
+        update_btns_enabling();
 
         m_search_item->Refresh();
         m_search_item->Update();
@@ -479,28 +473,6 @@ void Tab::create_preset_tab()
     m_top_sizer->Add(m_btn_delete_preset, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(SidebarProps::IconSpacing()));
     m_top_sizer->Add(m_btn_search       , 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(SidebarProps::WideSpacing()));
     m_top_sizer->Add(m_search_item      , 1, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(SidebarProps::ContentMargin()));
-
-    if (dynamic_cast<TabPrint*>(this) == nullptr) {
-        m_mode_icon = new ScalableButton(m_top_panel, wxID_ANY, "advanced"); // ORCA
-        m_mode_icon->SetToolTip(_L("Cycle settings visibility"));
-        m_mode_icon->Bind(wxEVT_BUTTON, [this](wxCommandEvent e) {
-            if (wxGetApp().get_mode() == comDevelop || m_mode_view == nullptr)
-                return; // prevent change on dev mode
-
-            const int selection = m_mode_view->GetSelection();
-            m_mode_view->SelectAndNotify((selection + 1) % 3);
-        });
-        m_top_sizer->Add(m_mode_icon, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(SidebarProps::WideSpacing()));
-        m_mode_view = new ModeSwitchButton(m_top_panel);
-        if (wxGetApp().get_mode() == comDevelop) {
-            m_mode_view->SetSelection(mode_to_selection(comExpert));
-            m_mode_view->Enable(false);
-        } else {
-            m_mode_view->SetSelection(mode_to_selection(wxGetApp().get_saved_mode()));
-        }
-        m_top_sizer->AddSpacer(FromDIP(SidebarProps::ElementSpacing()));
-        m_top_sizer->Add( m_mode_view, 0, wxALIGN_CENTER_VERTICAL);
-    }
 
     m_top_sizer->AddSpacer(FromDIP(SidebarProps::ContentMargin()));
 
@@ -1806,9 +1778,28 @@ void Tab::update_visibility()
 {
     Freeze(); // There is needed Freeze/Thaw to avoid a flashing after Show/Layout
 
+    if (m_type == Preset::TYPE_PRINTER) {
+        const bool can_edit = m_mode != comBasic;
+        m_tabctrl->Show(can_edit);
+        if (!can_edit) {
+            m_search_item->Hide();
+            m_presets_choice->Show();
+        }
+        const bool show_actions = can_edit && !m_search_item->IsShown();
+        m_btn_save_preset->Show(show_actions);
+        m_btn_search->Show(show_actions);
+        m_undo_btn->Show(show_actions);
+        update_btns_enabling();
+        m_top_panel->Layout();
+        Layout();
+    }
+
     for (auto page : m_pages)
         page->update_visibility(m_mode, page.get() == m_active_page);
     rebuild_page_tree();
+
+    if (m_type == Preset::TYPE_PRINTER || m_type == Preset::TYPE_FILAMENT)
+        update_variant_sizer_visibility();
 
     if (m_type == Preset::TYPE_SLA_PRINT)
         update_description_lines();
@@ -1839,8 +1830,6 @@ void Tab::msw_rescale()
     for (const auto bmp : m_scaled_bitmaps)
         bmp->msw_rescale();
 
-    if (m_mode_view)
-        m_mode_view->Rescale();
     if (m_extruder_switch)
         m_extruder_switch->Rescale();
     if (m_variant_combo)
@@ -2015,6 +2004,8 @@ void Tab::set_option_label(const std::string &opt_key, const wxString &label, in
 
 Tab::SettingRowState Tab::setting_row_state(const std::string &opt_id) const
 {
+    if (m_type == Preset::TYPE_PRINTER && m_mode == comBasic)
+        return {false, wxString(), wxString(), false};
     bool found = false;
     for (const PageShp& page : m_pages) {
         if (!page) continue;
@@ -2115,6 +2106,15 @@ void Tab::on_value_change(const std::string& opt_key, const boost::any& value)
 
     if (wxGetApp().plater() == nullptr) {
         return;
+    }
+
+    // Editing the shared layer height in Basic also sets the hidden first-layer height.
+    if (m_mode == comBasic && m_type == Preset::TYPE_PRINT && opt_key == "layer_height") {
+        const double layer_height = m_config->opt_float(opt_key);
+        m_config->opt_float("initial_layer_print_height") = layer_height;
+        if (Field *field = get_field("initial_layer_print_height"))
+            field->set_value(double_to_string(layer_height), false);
+        update_dirty();
     }
 
     // The bed-area point option cannot store collision-volume syntax. Offer to
@@ -2421,7 +2421,7 @@ void Tab::on_value_change(const std::string& opt_key, const boost::any& value)
 
     // BBS set support style to default when support type changes
     // Orca: do this only in simple mode
-    if (opt_key == "support_type" && m_mode == comSimple) {
+    if (opt_key == "support_type" && m_mode <= comSimple) {
         DynamicPrintConfig new_conf = *m_config;
         new_conf.set_key_value("support_style", new ConfigOptionEnum<SupportMaterialStyle>(smsDefault));
         m_config_manipulation.apply(m_config, &new_conf);
@@ -3045,6 +3045,7 @@ void TabPrint::build()
         optgroup = page->new_optgroup(L("Line width"), L"param_line_width");
         optgroup->append_single_option_line("line_width","quality_settings_line_width");
         optgroup->append_single_option_line("initial_layer_line_width","quality_settings_line_width#first-layer");
+        optgroup->append_single_option_line("initial_layer_infill_line_width");
         optgroup->append_single_option_line("outer_wall_line_width","quality_settings_line_width#outer-wall");
         optgroup->append_single_option_line("inner_wall_line_width","quality_settings_line_width#inner-wall");
         optgroup->append_single_option_line("top_surface_line_width","quality_settings_line_width#top-surface");
@@ -3057,6 +3058,17 @@ void TabPrint::build()
         optgroup->append_single_option_line("seam_position", "quality_settings_seam#seam-position");
         optgroup->append_single_option_line("staggered_inner_seams", "quality_settings_seam#staggered-inner-seams");
         optgroup->append_single_option_line("seam_gap","quality_settings_seam#seam-gap");
+        optgroup->append_single_option_line("seam_notch_depth");
+        optgroup->append_single_option_line("coasting_enabled");
+        optgroup->append_single_option_line("coasting_volume");
+        optgroup->append_single_option_line("coasting_minimum_volume");
+        optgroup->append_single_option_line("coasting_maximum_distance");
+        optgroup->append_single_option_line("coasting_speed");
+        optgroup->append_single_option_line("coasting_outer_walls");
+        optgroup->append_single_option_line("coasting_inner_walls");
+        optgroup->append_single_option_line("coasting_infill");
+        optgroup->append_single_option_line("coasting_before_retraction_only");
+        optgroup->append_single_option_line("coasting_adaptive");
         optgroup->append_single_option_line("seam_slope_type", "quality_settings_seam#scarf-joint-seam");
         optgroup->append_single_option_line("seam_slope_conditional", "quality_settings_seam#scarf-joint-seam");
         optgroup->append_single_option_line("scarf_angle_threshold", "quality_settings_seam#scarf-joint-seam");
@@ -3109,6 +3121,18 @@ void TabPrint::build()
         // Orca: it's not used yet, so hide it in UI for now
         // optgroup->append_single_option_line("ironing_expansion");
 
+        optgroup = page->new_optgroup(L("Nonplanar layers"), L"param_advanced");
+        optgroup->append_single_option_line("use_nonplanar_layers");
+        optgroup->append_single_option_line("nonplanar_layers_angle");
+        optgroup->append_single_option_line("nonplanar_layers_height");
+        optgroup->append_single_option_line("nonplanar_head_clearance_z");
+        optgroup->append_single_option_line("nonplanar_head_half_width");
+        optgroup->append_single_option_line("nonplanar_head_half_depth");
+        optgroup->append_single_option_line("set_nonplanar_top_surface_direction");
+        optgroup->append_single_option_line("nonplanar_top_surface_direction");
+        optgroup->append_single_option_line("set_nonplanar_top_surface_flow_ratio");
+        optgroup->append_single_option_line("nonplanar_top_surface_flow_ratio");
+
         optgroup = page->new_optgroup(L("Wall generator"), L"param_wall_generator");
         optgroup->append_single_option_line("wall_generator", "quality_settings_wall_generator");
         optgroup->append_single_option_line("wall_transition_angle", "quality_settings_wall_generator#wall-transitioning-threshold-angle");
@@ -3143,6 +3167,11 @@ void TabPrint::build()
         optgroup->append_single_option_line("only_one_wall_top", "quality_settings_wall_and_surfaces#only-one-wall");
         optgroup->append_single_option_line("min_width_top_surface", "quality_settings_wall_and_surfaces#threshold");
         optgroup->append_single_option_line("reduce_crossing_wall", "quality_settings_wall_and_surfaces#avoid-crossing-walls");
+        optgroup->append_single_option_line("retraction_combing");
+        optgroup->append_single_option_line("combing_max_travel");
+        optgroup->append_single_option_line("combing_max_detour");
+        optgroup->append_single_option_line("combing_wall_clearance");
+        optgroup->append_single_option_line("combing_force_retract");
         optgroup->append_single_option_line("max_travel_detour_distance", "quality_settings_wall_and_surfaces#max-detour-length");
 
         optgroup->append_single_option_line("small_area_infill_flow_compensation", "quality_settings_wall_and_surfaces#small-area-flow-compensation");
@@ -3155,6 +3184,26 @@ void TabPrint::build()
         optgroup = page->new_optgroup(L("Bridging"), L"param_bridge");
         optgroup->append_single_option_line("bridge_flow", "quality_settings_bridging#flow-ratio");
         optgroup->append_single_option_line("internal_bridge_flow", "quality_settings_bridging#flow-ratio");
+        optgroup->append_single_option_line("expert_bridge_anchor_margin");
+        {
+            ConfigOptionDef calibration;
+            calibration.label = L("Bridge flow calibration");
+            calibration.tooltip = L("Create five samples around the current bridge flow, each with a 16 mm span.");
+            calibration.mode = comExpertPlus;
+            Line line{calibration.label, calibration.tooltip};
+            line.append_option(Option{calibration, "expert_calibrate_bridge_flow"});
+            line.widget = [](wxWindow* parent) -> wxSizer* {
+                auto* button = new Button(parent, _L("Create samples"));
+                button->Bind(wxEVT_BUTTON, [](wxCommandEvent&) {
+                    if (auto* plater = wxGetApp().plater())
+                        plater->calib_bridge_flow();
+                });
+                auto* sizer = new wxBoxSizer(wxHORIZONTAL);
+                sizer->Add(button, 0, wxALIGN_CENTER_VERTICAL);
+                return sizer;
+            };
+            optgroup->append_line(line);
+        }
         optgroup->append_single_option_line("bridge_density", "quality_settings_bridging#bridge-density");
         optgroup->append_single_option_line("internal_bridge_density", "quality_settings_bridging#bridge-density");
         optgroup->append_single_option_line("thick_bridges", "quality_settings_bridging#thick-bridges");
@@ -3177,6 +3226,61 @@ void TabPrint::build()
     page = add_options_page(L("Strength"), "custom-gcode_strength"); // ORCA: icon only visible on placeholders
         optgroup = page->new_optgroup(L("Walls"), L"param_wall");
         optgroup->append_single_option_line("wall_loops", "strength_settings_walls#wall-loops");
+        optgroup->append_single_option_line("continuous_inner_walls");
+        optgroup->append_single_option_line("minimum_hole_wall_loops");
+        {
+            ConfigOptionDef calculator;
+            calculator.label = L("Target wall thickness");
+            calculator.tooltip = L("Calculate the nominal line width for the selected number of walls.");
+            calculator.mode = comExpertPlus;
+            Line line{calculator.label, calculator.tooltip};
+            line.append_option(Option{calculator, "expert_wall_thickness_calculator"});
+            line.widget = [this](wxWindow* parent) -> wxSizer* {
+                auto* button = new Button(parent, _L("Calculate"));
+                button->Bind(wxEVT_BUTTON, [this, parent](wxCommandEvent&) {
+                    const auto title = _L("Target wall thickness");
+                    const int count = m_config->opt_int("wall_loops");
+                    const double layer_height = m_config->opt_float("layer_height");
+                    if (count < 1 || layer_height <= 0.) {
+                        MessageDialog(parent, _L("Set a positive layer height and at least one wall."), title, wxOK | wxICON_INFORMATION).ShowModal();
+                        return;
+                    }
+
+                    wxTextEntryDialog input(parent, _L("Enter the desired total wall thickness in millimeters."), title);
+                    if (input.ShowModal() != wxID_OK)
+                        return;
+
+                    double thickness = 0.;
+                    if (!string_to_double_any_separator(input.GetValue(), &thickness) || !std::isfinite(thickness) || thickness <= 0.) {
+                        MessageDialog(parent, _L("Enter a positive thickness in millimeters."), title, wxOK | wxICON_WARNING).ShowModal();
+                        return;
+                    }
+
+                    const double overlap = layer_height - Flow::rounded_rectangle_extrusion_spacing(float(layer_height), float(layer_height));
+                    const double width = (thickness + (count - 1) * overlap) / count;
+                    const auto &printer = m_preset_bundle->printers.get_edited_preset().config;
+                    const double nozzle = printer.opt_float("nozzle_diameter", 0);
+                    if (width < layer_height || width > 2. * nozzle) {
+                        MessageDialog(parent, _L("This thickness is outside the range for the current layer height, nozzle, and wall count."),
+                                      title, wxOK | wxICON_WARNING).ShowModal();
+                        return;
+                    }
+
+                    const wxString message = wxString::Format(
+                        _L("Apply the estimated width of %.3f mm to the inner and outer walls?"), width);
+                    if (MessageDialog(parent, message, title, wxYES_NO | wxNO_DEFAULT | wxICON_QUESTION).ShowModal() != wxID_YES)
+                        return;
+                    DynamicPrintConfig config = *m_config;
+                    config.set_key_value("outer_wall_line_width", new ConfigOptionFloatOrPercent(width, false));
+                    config.set_key_value("inner_wall_line_width", new ConfigOptionFloatOrPercent(width, false));
+                    load_config(config);
+                });
+                auto* sizer = new wxBoxSizer(wxHORIZONTAL);
+                sizer->Add(button, 0, wxALIGN_CENTER_VERTICAL);
+                return sizer;
+            };
+            optgroup->append_line(line);
+        }
         optgroup->append_single_option_line("alternate_extra_wall", "strength_settings_walls#alternate-extra-wall");
         optgroup->append_single_option_line("detect_thin_wall", "strength_settings_walls#detect-thin-wall");
 
@@ -3187,6 +3291,9 @@ void TabPrint::build()
         optgroup->append_single_option_line("top_color_penetration_layers", "strength_settings_top_bottom_shells#paint-penetration-layers");
         optgroup->append_single_option_line("top_surface_density", "strength_settings_top_bottom_shells#surface-density");
         optgroup->append_single_option_line("top_surface_pattern", "strength_settings_top_bottom_shells#surface-pattern");
+        optgroup->append_single_option_line("sub_top_infill_pattern");
+        optgroup->append_single_option_line("infill_density_under_top");
+        optgroup->append_single_option_line("infill_flow_above_bridge");
         optgroup->append_single_option_line("top_surface_fill_order", "strength_settings_top_bottom_shells#fill-order");
         optgroup->append_single_option_line("top_layer_direction", "strength_settings_infill#top-bottom-direction");
         optgroup->append_single_option_line("top_surface_expansion", "strength_settings_top_bottom_shells#surface-expansion");
@@ -3203,6 +3310,7 @@ void TabPrint::build()
         optgroup->append_single_option_line("top_bottom_infill_wall_overlap", "strength_settings_top_bottom_shells#infillwall-overlap");
 
         optgroup = page->new_optgroup(L("Infill"), L"param_infill");
+        optgroup->append_single_option_line("edge_infill_width");
         optgroup->append_single_option_line("sparse_infill_density", "strength_settings_infill#sparse-infill-density");
         optgroup->append_single_option_line("fill_multiline", "strength_settings_infill#fill-multiline");
         optgroup->append_single_option_line("sparse_infill_pattern", "strength_settings_infill#sparse-infill-pattern");
@@ -3235,6 +3343,8 @@ void TabPrint::build()
         optgroup->append_single_option_line("solid_infill_rotate_template", "strength_settings_infill_rotation_template_metalanguage");
         optgroup->append_single_option_line("gap_fill_target", "strength_settings_infill#apply-gap-fill");
         optgroup->append_single_option_line("filter_out_gap_fill", "strength_settings_infill#filter-out-tiny-gaps");
+        optgroup->append_single_option_line("expert_gap_fill_min_width");
+        optgroup->append_single_option_line("expert_gap_fill_max_width");
         optgroup->append_single_option_line("separated_infills", "strength_settings_infill#separated-infills");
         optgroup->append_single_option_line("infill_wall_overlap", "strength_settings_infill#infill-wall-overlap");
 
@@ -3249,6 +3359,9 @@ void TabPrint::build()
         optgroup->append_single_option_line("infill_combination_max_layer_height", "strength_settings_advanced#max-layer-height");
         optgroup->append_single_option_line("detect_narrow_internal_solid_infill", "strength_settings_advanced#detect-narrow-internal-solid-infill");
         optgroup->append_single_option_line("ensure_vertical_shell_thickness", "strength_settings_advanced#ensure-vertical-shell-thickness");
+        optgroup->append_single_option_line("slope_perimeters_only");
+        optgroup->append_single_option_line("small_feature_reinforcement");
+        optgroup->append_single_option_line("small_feature_reinforcement_density");
 
     page = add_options_page(L("Speed"), "custom-gcode_speed"); // ORCA: icon only visible on placeholders
         optgroup = page->new_optgroup(L("First layer speed"), L"param_speed_first", 15);
@@ -3272,6 +3385,7 @@ void TabPrint::build()
         optgroup->append_single_option_line("small_support_perimeter_threshold", "speed_settings_other_layers_speed#small-tree-support-perimeters-threshold", 0);
         optgroup = page->new_optgroup(L("Overhang speed"), L"param_overhang_speed", 15);
         optgroup->append_single_option_line("enable_overhang_speed", "speed_settings_overhang_speed#slow-down-for-overhang", 0);
+        optgroup->append_single_option_line("overhang_whole_loop_speed");
 
         optgroup->append_single_option_line("slowdown_for_curled_perimeters", "speed_settings_overhang_speed#slow-down-for-curled-perimeters", 0);
         Line line = { L("Overhang speed"), L("This is the speed for various overhang degrees. Overhang degrees are expressed as a percentage of line width. 0 speed means no slowing down for the overhang degree range and wall speed is used") };
@@ -4875,55 +4989,28 @@ void TabFilament::build()
             on_value_change(opt_key, value);
         };
 
-        optgroup = page->new_optgroup(L("Print temperature"), L"param_extruder_temp");
-        line = { L("Nozzle"), L("Nozzle temperature when printing") };
-        line.label_path = "material_temperatures#nozzle";
-        line.append_option(optgroup->get_option("nozzle_temperature_initial_layer", 0));
-        line.append_option(optgroup->get_option("nozzle_temperature", 0));
-        optgroup->append_line(line);
+        const auto append_temperatures = [&optgroup](const wxString& heater, const std::string& key, int index, const std::string& path) {
+            for (const std::string& temperature_key : { key + "_initial_layer", key }) {
+                Option option = optgroup->get_option(temperature_key, index);
+                const wxString layer = from_u8(option.opt.label);
+                Line temperature_line = optgroup->create_single_option_line(option, path);
+                // TRN: %1% is the nozzle or plate name and %2% is the layer group.
+                temperature_line.label = format_wxstr(_L("%1% (%2%)"), _(heater), _(layer));
+                temperature_line.label_en = format_wxstr("%1% (%2%)", heater, layer);
+                optgroup->append_line(temperature_line);
+            }
+        };
 
-        optgroup = page->new_optgroup(L("Bed temperature"), L"param_bed_temp");
-        line = { L("Cool Plate (SuperTack)"),
-                 L("Bed temperature when the Cool Plate SuperTack is installed. A value of 0 means the filament does not support printing on the Cool Plate SuperTack.") };
-        line.label_path = "material_temperatures#bed";
-        line.append_option(optgroup->get_option("supertack_plate_temp_initial_layer"));
-        line.append_option(optgroup->get_option("supertack_plate_temp"));
-        optgroup->append_line(line);
+        optgroup = page->new_optgroup(L("Print temperature"), L"param_extruder_temp", 34);
+        append_temperatures(L("Nozzle"), "nozzle_temperature", 0, "material_temperatures#nozzle");
 
-        line = { L("Cool Plate"),
-                 L("This is the bed temperature when the Cool Plate is installed. A value of 0 means the filament does not support printing on the Cool Plate.") };
-        line.label_path = "material_temperatures#bed";
-        line.append_option(optgroup->get_option("cool_plate_temp_initial_layer"));
-        line.append_option(optgroup->get_option("cool_plate_temp"));
-        optgroup->append_line(line);
-
-        line = { L("Textured Cool Plate"),
-                 L("This is the bed temperature when the Textured Cool Plate is installed. A value of 0 means the filament does not support printing on the Textured Cool Plate.") };
-        line.label_path = "material_temperatures#bed";
-        line.append_option(optgroup->get_option("textured_cool_plate_temp_initial_layer"));
-        line.append_option(optgroup->get_option("textured_cool_plate_temp"));
-        optgroup->append_line(line);
-
-        line = { L("Engineering Plate"),
-                 L("This is the bed temperature when the engineering plate is installed. A value of 0 means the filament does not support printing on the Engineering Plate.") };
-        line.label_path = "material_temperatures#bed";
-        line.append_option(optgroup->get_option("eng_plate_temp_initial_layer"));
-        line.append_option(optgroup->get_option("eng_plate_temp"));
-        optgroup->append_line(line);
-
-        line = { L("Smooth PEI Plate / High Temp Plate"),
-                 L("This is the bed temperature when the Smooth PEI Plate/High Temperature Plate is installed. A value of 0 means the filament does not support printing on the Smooth PEI Plate/High Temp Plate.") };
-        line.label_path = "material_temperatures#bed";
-        line.append_option(optgroup->get_option("hot_plate_temp_initial_layer"));
-        line.append_option(optgroup->get_option("hot_plate_temp"));
-        optgroup->append_line(line);
-
-        line = { L("Textured PEI Plate"),
-                 L("This is the bed temperature when the Textured PEI Plate is installed. A value of 0 means the filament does not support printing on the Textured PEI Plate.") };
-        line.label_path = "material_temperatures#bed";
-        line.append_option(optgroup->get_option("textured_plate_temp_initial_layer"));
-        line.append_option(optgroup->get_option("textured_plate_temp"));
-        optgroup->append_line(line);
+        optgroup = page->new_optgroup(L("Bed temperature"), L"param_bed_temp", 34);
+        append_temperatures(L("Cool Plate (SuperTack)"), "supertack_plate_temp", -1, "material_temperatures#bed");
+        append_temperatures(L("Cool Plate"), "cool_plate_temp", -1, "material_temperatures#bed");
+        append_temperatures(L("Textured Cool Plate"), "textured_cool_plate_temp", -1, "material_temperatures#bed");
+        append_temperatures(L("Engineering Plate"), "eng_plate_temp", -1, "material_temperatures#bed");
+        append_temperatures(L("Smooth PEI Plate / High Temp Plate"), "hot_plate_temp", -1, "material_temperatures#bed");
+        append_temperatures(L("Textured PEI Plate"), "textured_plate_temp", -1, "material_temperatures#bed");
 
         optgroup->m_on_change = [this](t_config_option_key opt_key, boost::any value)
         {
@@ -5261,25 +5348,16 @@ void TabFilament::toggle_options()
         toggle_option("pressure_advance", pa, 256 + variant_index, pressure_advance_reason);
 
         //Orca: Enable the plates that should be visible when multi bed support is enabled or a BBL printer is selected; otherwise, enable only the plate visible for the selected bed type.
-        DynamicConfig& proj_cfg               = m_preset_bundle->project_config;
-        std::string    bed_temp_1st_layer_key = "";
-        if (proj_cfg.has("curr_bed_type"))
-        {
-            bed_temp_1st_layer_key = get_bed_temp_1st_layer_key(proj_cfg.opt_enum<BedType>("curr_bed_type"));
-        }
-
-        const std::vector<std::string> bed_temp_keys = {"supertack_plate_temp_initial_layer", "cool_plate_temp_initial_layer",
-                                                        "textured_cool_plate_temp_initial_layer", "eng_plate_temp_initial_layer",
-                                                        "textured_plate_temp_initial_layer", "hot_plate_temp_initial_layer"};
-
-        bool support_multi_bed_types = std::find(bed_temp_keys.begin(), bed_temp_keys.end(), bed_temp_1st_layer_key) ==
-                                           bed_temp_keys.end() ||
-                                       is_BBL_printer || printer_cfg.opt_bool("support_multi_bed_types");
-
-        for (const auto& key : bed_temp_keys)
-        {
-            toggle_line(key, support_multi_bed_types || bed_temp_1st_layer_key == key, -1,
-                _L("Select this bed type or enable support for multiple bed types in the printer profile to show its temperature settings."));
+        const auto& proj_cfg = m_preset_bundle->project_config;
+        const auto selected_bed = proj_cfg.has("curr_bed_type") ? proj_cfg.opt_enum<BedType>("curr_bed_type") : btDefault;
+        const bool support_multi_bed_types = is_BBL_printer || printer_cfg.opt_bool("support_multi_bed_types") ||
+                                             selected_bed <= btDefault || selected_bed >= btCount;
+        const wxString reason = _L("Select this bed type or enable support for multiple bed types in the printer profile to show its temperature settings.");
+        for (int bed = btDefault + 1; bed < btCount; ++bed) {
+            const auto bed_type = static_cast<BedType>(bed);
+            const bool visible = support_multi_bed_types || selected_bed == bed_type;
+            toggle_line(get_bed_temp_1st_layer_key(bed_type), visible, -1, reason);
+            toggle_line(get_bed_temp_key(bed_type), visible, -1, reason);
         }
 
 
@@ -7509,8 +7587,9 @@ void Tab::update_btns_enabling()
     // we can delete any preset from the physical printer
     // and any user preset
     const Preset& preset = m_presets->get_edited_preset();
-    m_btn_delete_preset->Show((m_type == Preset::TYPE_PRINTER && m_preset_bundle->physical_printers.has_selection())
-                              || preset.can_overwrite());
+    const bool can_edit = m_type != Preset::TYPE_PRINTER || m_mode != comBasic;
+    m_btn_delete_preset->Show(can_edit && !m_search_item->IsShown() &&
+        ((m_type == Preset::TYPE_PRINTER && m_preset_bundle->physical_printers.has_selection()) || preset.can_overwrite()));
 
     //if (m_btn_edit_ph_printer)
     //    m_btn_edit_ph_printer->SetToolTip( m_preset_bundle->physical_printers.has_selection() ?
@@ -8355,7 +8434,7 @@ void Tab::save_preset(std::string name /*= ""*/, bool detach, bool save_to_proje
     }
 
     // If current profile is saved, "delete preset" button have to be enabled
-    m_btn_delete_preset->Show();
+    update_btns_enabling();
     m_btn_delete_preset->GetParent()->Layout();
 
     if (m_type == Preset::TYPE_PRINTER)
@@ -9298,7 +9377,8 @@ void Tab::update_variant_sizer_visibility()
 {
     if (!m_variant_sizer)
         return;
-    const bool show = variant_switch_active() && m_active_page && !m_active_page->m_opt_id_map.empty();
+    const bool can_edit = m_mode != comBasic || (m_type != Preset::TYPE_PRINTER && m_type != Preset::TYPE_FILAMENT);
+    const bool show = can_edit && variant_switch_active() && m_active_page && !m_active_page->m_opt_id_map.empty();
     m_main_sizer->Show(m_variant_sizer, show);
     if (m_extruder_sync) {
         m_extruder_sync->Show(show);
@@ -9625,18 +9705,47 @@ void Page::reload_config()
         group->reload_config();
 }
 
+static wxString basic_strength_toggle_name(const wxString& page, const wxString& group)
+{
+    if (page == "Strength" && group == "Top/bottom shells")
+        return "basic-shells-toggle";
+    if (page == "Strength" && group == "Infill")
+        return "basic-infill-toggle";
+    return {};
+}
+
 void Page::update_visibility(ConfigOptionMode mode, bool update_contolls_visibility)
 {
+    if (mode == comBasic && dynamic_cast<TabPrint*>(m_tab_owner) && (m_title == "Support" || m_title == "Others")) {
+        m_show = false;
+        m_visibility_applied = update_contolls_visibility;
+        return;
+    }
+
     bool ret_val = false;
 #if HIDE_FIRST_SPLIT_LINE
     // BBS: no line spliter for first group
     bool first = true;
 #endif
     for (auto group : m_optgroups) {
-        ret_val = (update_contolls_visibility     ?
+        const bool visible = update_contolls_visibility ?
                    group->update_visibility(mode) :  // update visibility for all controlls in group
-                   group->is_visible(mode)           // just detect visibility for the group
-                   ) || ret_val;
+                   group->is_visible(mode);          // just detect visibility for the group
+        ret_val = visible || ret_val;
+        if (update_contolls_visibility) {
+            const wxString name = basic_strength_toggle_name(m_title, group->title);
+            if (!name.empty()) {
+                auto* toggle = static_cast<wxToggleButton*>(wxWindow::FindWindowByName(name, m_parent));
+                if (toggle) {
+                    const bool collapsible = visible && mode == comBasic;
+                    toggle->Show(collapsible);
+                    if (collapsible && !toggle->GetValue())
+                        group->Hide();
+                    else if (collapsible && group->stb)
+                        group->stb->Hide();
+                }
+            }
+        }
 #if HIDE_FIRST_SPLIT_LINE
         // BBS: no line spliter for first group
         if (update_contolls_visibility && ret_val && first) {
@@ -9705,8 +9814,33 @@ bool Page::activate_group(size_t i, ConfigOptionMode mode, std::function<void()>
     if (group->custom_ctrl)
         group->custom_ctrl->set_option_state_registry(&static_cast<Tab*>(m_tab_owner)->option_state_registry());
     m_visibility_applied = false;
+    const wxString name = basic_strength_toggle_name(m_title, group->title);
+    wxToggleButton* toggle = nullptr;
+    if (!name.empty()) {
+        const wxString label = _(group->title);
+        toggle = new wxToggleButton(m_parent, wxID_ANY, wxString::FromUTF8("▸ ") + label,
+                                    wxDefaultPosition, wxDefaultSize, 0, wxDefaultValidator, name);
+        toggle->Bind(wxEVT_TOGGLEBUTTON, [this, toggle, label, group](wxCommandEvent&) {
+            const bool expanded = toggle->GetValue();
+            toggle->SetLabel(wxString::FromUTF8(expanded ? "▾ " : "▸ ") + label);
+            if (expanded) {
+                group->update_visibility(comBasic);
+                if (group->stb)
+                    group->stb->Hide();
+            } else
+                group->Hide();
+            m_parent->Layout();
+            m_parent->FitInside();
+        });
+        m_vsizer->Add(toggle, 0, wxEXPAND | wxALL, m_parent->FromDIP(5));
+    }
     m_vsizer->Add(group->sizer, 0, wxEXPAND | (group->is_legend_line() ? (wxLEFT|wxTOP) : wxALL), m_parent->FromDIP(5)); // ORCA use less margin on parameters section
-    group->update_visibility(mode);
+    const bool visible = group->update_visibility(mode);
+    if (toggle) {
+        toggle->Show(visible && mode == comBasic);
+        if (visible && mode == comBasic)
+            group->Hide();
+    }
 #if HIDE_FIRST_SPLIT_LINE
     // BBS: no line spliter for first group
     if (i == 0) group->stb->Hide();

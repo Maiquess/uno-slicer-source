@@ -16,6 +16,8 @@ EOptionType move_type_to_option(EMoveType type)
     {
     case EMoveType::Travel:      { return EOptionType::Travels; }
     case EMoveType::Wipe:        { return EOptionType::Wipes; }
+    case EMoveType::Coast:       { return EOptionType::Coasting; }
+    case EMoveType::CombedTravel: { return EOptionType::CombedTravels; }
     case EMoveType::Retract:     { return EOptionType::Retractions; }
     case EMoveType::Unretract:   { return EOptionType::Unretractions; }
     case EMoveType::Seam:        { return EOptionType::Seams; }

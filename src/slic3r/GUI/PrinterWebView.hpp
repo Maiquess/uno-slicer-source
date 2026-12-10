@@ -32,10 +32,13 @@
 #include "libslic3r/PrintConfig.hpp"
 
 
+class wxStaticText;
+
 namespace Slic3r {
 namespace GUI {
 
 class PrinterWebViewHandler;
+struct PrinterPauseMonitor;
 
 
 class PrinterWebView : public wxPanel, public LazyInstance<PrinterWebView> {
@@ -61,6 +64,7 @@ private:
     void SendAPIKey();
     void create_browser();
     void reset_browser();
+    void update_next_pause(wxTimerEvent& event);
 
     wxWebView* m_browser;
     long m_zoomFactor;
@@ -75,6 +79,9 @@ private:
     bool m_url_loaded{false};
     std::unique_ptr<PrinterWebViewHandler> m_handler;
     bool m_reset_on_show{false};
+    wxStaticText* m_pause_label{nullptr};
+    wxTimer m_pause_timer;
+    std::unique_ptr<PrinterPauseMonitor> m_pause_monitor;
 
     // DECLARE_EVENT_TABLE()
 };

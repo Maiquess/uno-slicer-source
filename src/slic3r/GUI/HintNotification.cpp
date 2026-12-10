@@ -134,9 +134,9 @@ namespace {
 		if (std::find(allowed_tags.begin(), allowed_tags.end(), tag) != allowed_tags.end())
 		{
 			ConfigOptionMode config_mode = wxGetApp().get_mode();
-			if (config_mode == ConfigOptionMode::comSimple)        return (tag == "simple" ? TagCheckAffirmative : TagCheckNegative);
+			if (config_mode <= ConfigOptionMode::comSimple)        return (tag == "simple" ? TagCheckAffirmative : TagCheckNegative);
 			else if (config_mode == ConfigOptionMode::comAdvanced) return (tag == "advanced" ? TagCheckAffirmative : TagCheckNegative);
-			else if (config_mode == ConfigOptionMode::comExpert || config_mode == ConfigOptionMode::comDevelop)
+			else if (config_mode >= ConfigOptionMode::comExpert)
 				return (tag == "expert" ? TagCheckAffirmative : TagCheckNegative);
 		}
 		return TagCheckNotCompatible;

@@ -473,7 +473,7 @@ std::string SceneBenchmarkDialog::report() const
     auto on_off = [](bool on) { return on ? "on" : "off"; };
 
     std::ostringstream out;
-    out << SLIC3R_APP_NAME << " 3D scene benchmark\n"
+    out << SLIC3R_APP_FULL_NAME << " 3D scene benchmark\n"
         << "Version:    " << SoftFever_VERSION << " (" << build_commit_label << ")\n"
         << "GPU:        " << gl.get_renderer() << '\n'
         << "OpenGL:     " << gl.get_version() << '\n'

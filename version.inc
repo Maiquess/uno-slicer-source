@@ -3,6 +3,8 @@
 
 set(SLIC3R_APP_NAME "OrcaSlicer")
 set(SLIC3R_APP_KEY "OrcaSlicer")
+set(SLIC3R_APP_FULL_NAME "Uno Slicer")
+set(SLIC3R_APP_EXECUTABLE "uno-slicer")
 
 if(NOT DEFINED BBL_INTERNAL_TESTING)
 set(BBL_INTERNAL_TESTING "0")

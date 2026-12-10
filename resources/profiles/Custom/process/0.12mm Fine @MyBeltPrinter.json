@@ -11,8 +11,8 @@
 	"top_shell_layers": "6",
 	"support_top_z_distance": "0.08",
 	"support_bottom_z_distance": "0.08",
-	"skirt_loops": "0",
-	"skirt_distance": "0",
+	"skirt_loops": "2",
+	"skirt_distance": "3",
 	"compatible_printers": [
 		"MyBeltPrinter 0.2 nozzle",
 		"MyBeltPrinter 0.4 nozzle"

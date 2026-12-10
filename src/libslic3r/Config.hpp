@@ -219,9 +219,11 @@ enum ConfigOptionType {
 };
 
 enum ConfigOptionMode {
-    comSimple = 0,
+    comBasic = 0,
+    comSimple,
     comAdvanced,
     comExpert,
+    comExpertPlus,
     comDevelop,
 };
 

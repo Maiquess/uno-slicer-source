@@ -29,6 +29,8 @@ namespace GUI {
 class ConfigOptionsGroup;
 class PhysicalPrinterDialog : public DPIDialog
 {
+    const bool m_basic_mode;
+    DynamicPrintConfig m_basic_config;
     DynamicPrintConfig* m_config            { nullptr };
     ConfigOptionsGroup* m_optgroup          { nullptr };
 

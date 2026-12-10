@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <functional>
 #include "libslic3r/Fill/FillBase.hpp"
+#include "libslic3r/SmartOverhang.hpp"
 #include "libslic3r/Polyline.hpp"
 #include "libslic3r/Surface.hpp"
 #include "libslic3r/Point.hpp"
@@ -593,6 +594,34 @@ TEST_CASE("Infill rotation template is unaffected by a raft", "[Fill][Regression
     REQUIRE(with_raft.size() == without_raft.size());
     REQUIRE(std::count(without_raft.begin(), without_raft.end(), -1) == 0);
     CHECK(with_raft == without_raft);
+}
+
+TEST_CASE("Edge infill preserves the requested band and leaves the core hollow", "[Fill][Regression]")
+{
+    const double width = GENERATE(0., 2., 15.);
+    const double density = GENERATE(20., 100.);
+    Print print;
+    Slic3r::Test::init_and_process_print({Slic3r::Test::cube(20)}, print,
+        {{"edge_infill_width", width}, {"sparse_infill_density", density}, {"wall_loops", 2},
+         {"sparse_infill_pattern", "rectilinear"}, {"top_shell_layers", 2}, {"bottom_shell_layers", 2}});
+    const auto &layers = print.objects().front()->layers();
+    const Layer &middle = *layers[layers.size() / 2];
+    const Point center = get_extents(middle.lslices).center();
+    const Point near_edge = center + Point::new_scale(8.5, 0.);
+    const Point beyond_band = center + Point::new_scale(6., 0.);
+    const auto has_fill = [](const Layer &layer, const Point &point) {
+        for (const LayerRegion *region : layer.regions())
+            for (const Surface &surface : region->fill_surfaces.surfaces)
+                if (surface.surface_type != stInternalVoid && surface.expolygon.contains(point))
+                    return true;
+        return false;
+    };
+    CAPTURE(width, density);
+    CHECK(has_fill(middle, near_edge));
+    CHECK(has_fill(middle, center) == (width != 2.));
+    CHECK(has_fill(middle, beyond_band) == (width != 2.));
+    CHECK(has_fill(*layers.front(), center));
+    CHECK(has_fill(*layers.back(), center));
 }
 
 TEST_CASE("Sparse infill rotation template turns the infill layer by layer", "[Fill]")
@@ -1962,6 +1991,180 @@ static double unmatched_between_prints(const Print &a, const Print &b, Extrusion
     return double(unmatched) / double(sampled);
 }
 
+TEST_CASE("Perimeter-only sloped walls preserve solid top and bottom fill", "[Fill][Regression]")
+{
+    const std::string generator = GENERATE("classic", "arachne");
+    auto config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({{"layer_height", 0.2},
+                                   {"initial_layer_print_height", 0.2},
+                                   {"outer_wall_line_width", "0.42"},
+                                   {"inner_wall_line_width", "0.42"},
+                                   {"wall_loops", 2},
+                                   {"wall_generator", generator},
+                                   {"top_shell_layers", 6},
+                                   {"bottom_shell_layers", 6},
+                                   {"ensure_vertical_shell_thickness", "ensure_all"},
+                                   {"minimum_sparse_infill_area", 0},
+                                   {"sparse_infill_density", "15%"}});
+
+    const auto count_paths = [&](bool perimeters_only) {
+        auto mesh = make_cube(2.7, 20., 12.);
+        // Shear in X to make two long sloping walls and leave the end faces horizontal.
+        Transform3d tilt = Transform3d::Identity();
+        tilt.linear()(0, 2) = 1.5;
+        mesh.transform(tilt);
+        config.set_deserialize_strict({{"slope_perimeters_only", perimeters_only}});
+        Print print;
+        Model model;
+        Slic3r::Test::init_print({mesh}, print, model, config);
+        print.process();
+
+        const auto &layers = print.objects().front()->layers();
+        REQUIRE(layers.size() > 24);
+        size_t middle_solid_count = 0;
+        size_t middle_wall_count = 0;
+        for (size_t i = layers.size() / 3; i < 2 * layers.size() / 3; ++i) {
+            middle_solid_count += layer_paths(*layers[i], erSolidInfill).size() +
+                                  layer_paths(*layers[i], erInternalBridgeInfill).size();
+            for (const LayerRegion *region : layers[i]->regions())
+                middle_wall_count += region->perimeters.entities.size();
+        }
+        const size_t bottom_fill_count = layer_paths(*layers.front(), erBottomSurface).size() +
+                                         layer_paths(*layers.front(), erSolidInfill).size();
+        return std::array{middle_solid_count, bottom_fill_count,
+                          layer_paths(*layers.back(), erTopSolidInfill).size(), middle_wall_count};
+    };
+
+    const auto normal = count_paths(false);
+    const auto limited = count_paths(true);
+    CAPTURE(generator);
+    CHECK(normal[0] > 0);
+    CHECK(limited[0] == 0);
+    CHECK(limited[1] > 0);
+    CHECK(limited[2] > 0);
+    CHECK(limited[3] > 0);
+}
+
+
+TEST_CASE("A separate first layer infill width leaves perimeter flow unchanged", "[Fill][Regression]")
+{
+    auto config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({{"nozzle_diameter", "0.4"},
+                                   {"initial_layer_line_width", "0.46"},
+                                   {"internal_solid_infill_line_width", "0.42"}});
+    const auto widths = [&](const std::string &override_width) {
+        config.set_deserialize_strict("initial_layer_infill_line_width", override_width);
+        Print print;
+        Model model;
+        Slic3r::Test::init_print({make_cube(15., 15., 4.)}, print, model, config);
+        const PrintObject &object = *print.objects().front();
+        const PrintRegion &region = object.printing_region(0);
+        return std::array{region.flow(object, frPerimeter, 0.2, true).width(),
+                          region.flow(object, frSolidInfill, 0.2, true).width(),
+                          region.flow(object, frSolidInfill, 0.2, false).width()};
+    };
+
+    const auto inherited = widths("0");
+    const auto separate = widths("150%");
+    CHECK_THAT(inherited[0], Catch::Matchers::WithinAbs(0.46, 1e-6));
+    CHECK_THAT(inherited[1], Catch::Matchers::WithinAbs(0.46, 1e-6));
+    CHECK_THAT(separate[0], Catch::Matchers::WithinAbs(inherited[0], 1e-6));
+    CHECK_THAT(separate[1], Catch::Matchers::WithinAbs(0.6, 1e-6));
+    CHECK_THAT(separate[2], Catch::Matchers::WithinAbs(inherited[2], 1e-6));
+}
+
+TEST_CASE("The sub-top pattern affects only the solid layer directly under the top", "[Fill][Regression]")
+{
+    auto config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({{"layer_height", 0.2},
+                                   {"initial_layer_print_height", 0.2},
+                                   {"top_shell_layers", 5},
+                                   {"sparse_infill_density", "20%"},
+                                   {"minimum_sparse_infill_area", 0},
+                                   {"internal_solid_infill_pattern", "rectilinear"}});
+    const auto paths = [&](const std::string &pattern) {
+        config.set_deserialize_strict("sub_top_infill_pattern", pattern);
+        Print print;
+        Model model;
+        // Give the layer below the top an odd index, where aligned and alternating lines differ.
+        Slic3r::Test::init_print({make_cube(15., 15., 4.2)}, print, model, config);
+        print.process();
+        const auto &layers = print.objects().front()->layers();
+        REQUIRE(layers.size() > 5);
+        return std::array{layer_paths(*layers[layers.size() - 3], erSolidInfill),
+                          layer_paths(*layers[layers.size() - 2], erSolidInfill),
+                          layer_paths(*layers.back(), erTopSolidInfill)};
+    };
+
+    const auto inherited = paths("inherit");
+    const auto aligned = paths("alignedrectilinear");
+    REQUIRE_FALSE(inherited[0].empty());
+    REQUIRE_FALSE(inherited[1].empty());
+    REQUIRE_FALSE(inherited[2].empty());
+    CHECK(aligned[0] == inherited[0]);
+    CHECK(aligned[1] != inherited[1]);
+    CHECK(aligned[2] == inherited[2]);
+}
+
+TEST_CASE("Automatic reinforcement increases infill density only in small islands", "[Fill][Regression]")
+{
+    auto config = DynamicPrintConfig::full_print_config();
+    REQUIRE_FALSE(config.opt_bool("small_feature_reinforcement"));
+    CHECK_THAT(config.option<ConfigOptionPercent>("small_feature_reinforcement_density")->value,
+               Catch::Matchers::WithinAbs(100., 1e-6));
+    config.set_deserialize_strict({{"nozzle_diameter", "0.4"},
+                                   {"layer_height", 0.2},
+                                   {"initial_layer_print_height", 0.2},
+                                   {"top_shell_layers", 2},
+                                   {"bottom_shell_layers", 2},
+                                   {"wall_loops", 1},
+                                   {"sparse_infill_pattern", "rectilinear"},
+                                   {"sparse_infill_density", "20%"},
+                                   {"minimum_sparse_infill_area", 0}});
+    auto model_mesh = make_cube(16., 16., 4.);
+    auto small = make_cube(4.5, 4.5, 4.);
+    small.translate(22.f, 0.f, 0.f);
+    model_mesh.merge(small);
+
+    const auto lengths = [&](bool enabled, const std::string &density) {
+        config.set_deserialize_strict({{"small_feature_reinforcement", enabled},
+                                       {"small_feature_reinforcement_density", density}});
+        Print print;
+        Model model;
+        Slic3r::Test::init_print({model_mesh}, print, model, config);
+        print.process();
+        const auto &layers = print.objects().front()->layers();
+        const Layer &layer = *layers[layers.size() / 2];
+        REQUIRE(layer.lslices.size() == 2);
+        const bool first_is_smaller = layer.lslices[0].area() < layer.lslices[1].area();
+        const auto small_island = to_polygons(layer.lslices[first_is_smaller ? 0 : 1]);
+        const auto large_island = to_polygons(layer.lslices[first_is_smaller ? 1 : 0]);
+        const auto sparse = layer_paths(layer, erInternalInfill);
+        const auto solid = layer_paths(layer, erSolidInfill);
+        const auto length = [](const Polylines &paths, const Polygons &island) {
+            double total = 0;
+            for (const Polyline &line : intersection_pl(paths, island))
+                total += line.length();
+            return total;
+        };
+        return std::array{length(sparse, small_island), length(solid, small_island),
+                          length(sparse, large_island), length(solid, large_island)};
+    };
+
+    const auto off = lengths(false, "100%");
+    const auto partial = lengths(true, "60%");
+    const auto solid = lengths(true, "100%");
+    CHECK(partial[0] > off[0]);
+    CHECK(solid[1] > partial[0]);
+    CHECK_THAT(off[1], Catch::Matchers::WithinAbs(0., 1e-6));
+    CHECK_THAT(solid[0], Catch::Matchers::WithinAbs(0., 1e-6));
+    // Splitting fill batches can move rounded endpoints or links between lines.
+    CHECK_THAT(partial[2], Catch::Matchers::WithinRel(off[2], 0.005));
+    CHECK_THAT(solid[2], Catch::Matchers::WithinRel(off[2], 0.005));
+    CHECK_THAT(partial[3], Catch::Matchers::WithinAbs(0., 1e-6));
+    CHECK_THAT(solid[3], Catch::Matchers::WithinAbs(0., 1e-6));
+}
+
 TEST_CASE("Separated infill centers the sparse infill of each body on itself", "[Fill][Regression]")
 {
     const std::string pattern = GENERATE("line", "zigzag", "crosszag", "honeycomb", "3dhoneycomb", "crosshatch", "tpmsd", "tpmsfk", "gyroid");
@@ -2700,4 +2903,139 @@ TEST_CASE("Gap fill of a fill that keeps its order prints after the extrusions i
     INFO(pattern << " on " << Slic3r::Test::mesh_names.at(mesh));
     REQUIRE(gap_fills > 0);
     CHECK(before == 0);
+}
+
+TEST_CASE("Dense infill below top shells is limited to their supporting layer", "[Fill][Regression]")
+{
+    auto config = DynamicPrintConfig::full_print_config();
+    REQUIRE(config.option<ConfigOptionPercent>("infill_density_under_top")->value == 0.);
+    config.set_deserialize_strict({{"layer_height", 0.2},
+                                   {"initial_layer_print_height", 0.2},
+                                   {"top_shell_layers", 3},
+                                   {"top_shell_thickness", 0.},
+                                   {"bottom_shell_layers", 2},
+                                   {"sparse_infill_density", "20%"},
+                                   {"sparse_infill_pattern", "rectilinear"},
+                                   {"minimum_sparse_infill_area", 0}});
+    const auto lengths = [&](const std::string &density) {
+        config.set_deserialize_strict("infill_density_under_top", density);
+        Print print;
+        Model model;
+        Slic3r::Test::init_print({make_cube(18., 18., 5.)}, print, model, config);
+        print.process();
+        std::vector<double> result;
+        for (const Layer *layer : print.objects().front()->layers()) {
+            double length = 0.;
+            for (const Polyline &path : layer_paths(*layer, erInternalInfill))
+                length += path.length();
+            result.push_back(length);
+        }
+        return result;
+    };
+    const auto baseline = lengths("0%");
+    const auto denser = lengths("60%");
+    REQUIRE(denser.size() == baseline.size());
+    REQUIRE(baseline.size() > 8);
+    REQUIRE(baseline[baseline.size() - 4] > 0.);
+    CHECK(denser[denser.size() - 4] > baseline[baseline.size() - 4]);
+    for (size_t i = 0; i < baseline.size(); ++i)
+        if (i != baseline.size() - 4)
+            CHECK(denser[i] == baseline[i]);
+}
+
+TEST_CASE("A painted rectangular overhang can gain a local chamfer without changing its overall dimensions", "[Fill][Regression]")
+{
+    indexed_triangle_set mesh;
+    mesh.vertices = {{0, 0, 0}, {4, 0, 0}, {4, 0, 4}, {8, 0, 4}, {8, 0, 6}, {0, 0, 6},
+                     {0, 6, 0}, {4, 6, 0}, {4, 6, 4}, {8, 6, 4}, {8, 6, 6}, {0, 6, 6}};
+    mesh.indices = {{0, 1, 2}, {0, 2, 5}, {5, 2, 3}, {5, 3, 4},
+                    {6, 8, 7}, {6, 11, 8}, {11, 9, 8}, {11, 10, 9}};
+    for (int i = 0; i < 6; ++i) {
+        const int j = (i + 1) % 6;
+        mesh.indices.emplace_back(j, i, i + 6);
+        mesh.indices.emplace_back(j, i + 6, j + 6);
+    }
+
+    indexed_triangle_set selected;
+    selected.vertices = {{4, 0, 4}, {4, 6, 4}, {8, 6, 4}, {8, 0, 4}};
+    selected.indices = {{0, 1, 2}, {0, 2, 3}};
+    REQUIRE(its_num_open_edges(mesh) == 0);
+    CHECK_FALSE(SmartOverhang::plan_rectangular_chamfer(mesh, selected, std::atan(.5), .25));
+    CHECK_FALSE(SmartOverhang::plan_rectangular_chamfer(mesh, selected, std::atan(.5), 3., 25.));
+    const auto candidate = SmartOverhang::plan_rectangular_chamfer(mesh, selected, std::atan(.5), 3.);
+    REQUIRE(candidate);
+    CHECK(candidate->volume > 0.);
+    CHECK(its_num_open_edges(candidate->mesh) == 0);
+    CHECK(bounding_box(candidate->mesh).min == bounding_box(mesh).min);
+    CHECK(bounding_box(candidate->mesh).max == bounding_box(mesh).max);
+
+    const auto material_at_height = [](const indexed_triangle_set &input) {
+        auto config = DynamicPrintConfig::full_print_config();
+        config.set_deserialize_strict({{"layer_height", .2}, {"initial_layer_print_height", .2}});
+        Print print;
+        Model model;
+        auto copy = input;
+        Slic3r::Test::init_print({TriangleMesh(std::move(copy))}, print, model, config);
+        print.process();
+        const auto *layer = print.objects().front()->get_layer_at_printz(3., EPSILON);
+        REQUIRE(layer != nullptr);
+        double area = 0.;
+        for (const auto &island : layer->lslices)
+            area += island.area();
+        return area;
+    };
+    CHECK(material_at_height(candidate->mesh) > material_at_height(mesh));
+
+    const auto detected = SmartOverhang::detect_rectangular_chamfer(mesh, std::atan(.5), 3., 1.);
+    REQUIRE(detected);
+    CHECK_THAT(detected->chamfer.volume, Catch::Matchers::WithinAbs(candidate->volume, .001));
+    CHECK(bounding_box(detected->underside).min == bounding_box(selected).min);
+    CHECK(bounding_box(detected->underside).max == bounding_box(selected).max);
+    CHECK_FALSE(SmartOverhang::detect_rectangular_chamfer(mesh, std::atan(.5), 3., 25.));
+    using SmartOverhang::ChamferMethod;
+    const auto cut = SmartOverhang::plan_rectangular_chamfer(mesh, selected, std::atan(.25), 1.2, 1., ChamferMethod::Remove);
+    REQUIRE(cut);
+    CHECK(cut->removes_material);
+    CHECK_FALSE(SmartOverhang::plan_rectangular_chamfer(mesh, selected, std::atan(.25), 1.2, 1.,
+                                                       ChamferMethod::Remove, &selected));
+    CHECK(cut->volume > 0.);
+    CHECK(its_num_open_edges(cut->mesh) == 0);
+    CHECK(bounding_box(cut->mesh).max == bounding_box(mesh).max);
+    CHECK(bounding_box(cut->mesh).min == bounding_box(mesh).min);
+    CHECK_FALSE(SmartOverhang::plan_rectangular_chamfer(mesh, selected, std::atan(.6), 3., 1., ChamferMethod::Remove));
+}
+
+TEST_CASE("Solid infill flow adjustment is confined to the layer above bridges", "[Fill][Regression]")
+{
+    auto config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({{"layer_height", .2}, {"initial_layer_print_height", .2},
+                                   {"top_shell_layers", 3}, {"top_shell_thickness", 0.},
+                                   {"sparse_infill_density", "10%"},
+                                   {"sparse_infill_pattern", "rectilinear"}});
+    const auto volumes = [&](const std::string &flow) {
+        config.set_deserialize_strict("infill_flow_above_bridge", flow);
+        Print print;
+        Model model;
+        Slic3r::Test::init_print({make_cube(18., 18., 5.)}, print, model, config);
+        print.process();
+        const auto &layers = print.objects().front()->layers();
+        REQUIRE(layers.size() > 4);
+        const auto *bridge = layers[layers.size() - 3];
+        REQUIRE_FALSE(layer_paths(*bridge, erInternalBridgeInfill).empty());
+        std::vector<double> result;
+        for (const Layer *layer : layers) {
+            double volume = 0.;
+            for (const LayerRegion *region : layer->regions())
+                volume += region->fills.total_volume();
+            result.push_back(volume);
+        }
+        return result;
+    };
+    const auto normal = volumes("100%");
+    const auto increased = volumes("125%");
+    REQUIRE(normal.size() == increased.size());
+    CHECK(increased[normal.size() - 2] > normal[normal.size() - 2]);
+    for (size_t i = 0; i < normal.size(); ++i)
+        if (i != normal.size() - 2)
+            CHECK_THAT(increased[i], Catch::Matchers::WithinAbs(normal[i], 1e-6));
 }

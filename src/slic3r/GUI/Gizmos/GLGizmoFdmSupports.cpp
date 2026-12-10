@@ -1,6 +1,9 @@
 #include "GLGizmoFdmSupports.hpp"
 
 #include "libslic3r/Model.hpp"
+#include "libslic3r/SmartOverhang.hpp"
+#include "libslic3r/GCode/GCodeProcessor.hpp"
+#include "libslic3r/Utils.hpp"
 //BBS
 #include "libslic3r/Layer.hpp"
 #include "libslic3r/Thread.hpp"
@@ -11,6 +14,8 @@
 #include "slic3r/GUI/Shortcuts.hpp"
 #include "slic3r/GUI/ImGuiWrapper.hpp"
 #include "slic3r/GUI/Plater.hpp"
+#include "slic3r/GUI/Jobs/Job.hpp"
+#include "slic3r/GUI/Jobs/Worker.hpp"
 #include "slic3r/GUI/GUI_ObjectList.hpp"
 #include "slic3r/GUI/format.hpp"
 #include "slic3r/GUI/GUI.hpp"
@@ -18,10 +23,16 @@
 #include "GLGizmoUtils.hpp"
 
 #include <boost/chrono/duration.hpp>
+#include <boost/filesystem/operations.hpp>
+#include <boost/filesystem/path.hpp>
+#include <boost/system/error_code.hpp>
+#include <exception>
+#include <stdexcept>
 #include <cstddef>
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <optional>
 #include <glad/gl.h>
 
 #include <boost/log/trivial.hpp>
@@ -39,6 +50,22 @@
 #include "libslic3r/TriangleSelector.hpp"
 #include "slic3r/GUI/Event.hpp"
 #include <wx/busycursor.h>
+#include <wx/button.h>
+#include <wx/choice.h>
+#include <wx/colour.h>
+#include <wx/dcbuffer.h>
+#include <wx/defs.h>
+#include <wx/dialog.h>
+#include <wx/gdicmn.h>
+#include <wx/msgdlg.h>
+#include <wx/numformatter.h>
+#include <wx/object.h>
+#include <wx/panel.h>
+#include <wx/sizer.h>
+#include <wx/stattext.h>
+#include <wx/string.h>
+#include <wx/textctrl.h>
+#include <wx/weakref.h>
 #include <memory>
 #include <mutex>
 #include "slic3r/GUI/GLModel.hpp"
@@ -53,6 +80,7 @@
 #include "libslic3r/Preset.hpp"
 #include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/Print.hpp"
+#include "libslic3r/PrintBase.hpp"
 #include "slic3r/GUI/Gizmos/GLGizmosCommon.hpp"
 #include "slic3r/GUI/Gizmos/GLGizmosManager.hpp"
 #include "slic3r/GUI/I18N.hpp"
@@ -60,6 +88,203 @@
 #include "slic3r/GUI/GUI_Utils.hpp"
 
 namespace Slic3r::GUI {
+
+class CompareOverhangSlices final : public Job
+{
+public:
+    CompareOverhangSlices(const ModelObject &object, TriangleMesh corrected, DynamicPrintConfig config,
+                         bool clear_enforcers, wxWindow *parent)
+        : m_config(std::move(config)), m_corrected(std::move(corrected)), m_clear_enforcers(clear_enforcers),
+          m_parent(parent)
+    {
+        m_model.add_object(object);
+    }
+
+    void process(Ctl &ctl) override
+    {
+        m_original = estimate(ctl, 0, _u8L("Slicing the original model"));
+        if (ctl.was_canceled())
+            return;
+        ModelVolume *volume = m_model.objects.front()->volumes.front();
+        const auto painting = volume->save_painting();
+        volume->set_mesh(std::move(m_corrected));
+        volume->restore_painting(painting);
+        if (m_clear_enforcers) {
+            EnforcerBlockerStateMap states;
+            for (size_t i = 0; i < states.size(); ++i)
+                states[i] = static_cast<EnforcerBlockerType>(i);
+            states[size_t(EnforcerBlockerType::ENFORCER)] = EnforcerBlockerType::NONE;
+            volume->supported_facets.remap_states(*volume, states);
+        }
+        volume->calculate_convex_hull();
+        volume->invalidate_convex_hull_2d();
+        volume->set_new_unique_id();
+        m_model.objects.front()->invalidate_bounding_box();
+        m_modified = estimate(ctl, 50, _u8L("Slicing the model with chamfer"));
+        ctl.update_status(100);
+    }
+
+    void finalize(bool canceled, std::exception_ptr &error) override
+    {
+        wxWindow *parent = m_parent.get();
+        if (parent == nullptr)
+            parent = wxGetApp().GetTopWindow();
+        if (canceled) {
+            error = nullptr;
+            return;
+        }
+        if (error) {
+            wxString details;
+            try {
+                std::rethrow_exception(error);
+            } catch (const std::exception &e) {
+                details = from_u8(e.what());
+            } catch (...) {}
+            error = nullptr;
+            wxMessageBox(format_wxstr(_L("Could not compare the two slices.\n%1%"), details),
+                         _L("Compare slices"), wxOK | wxICON_INFORMATION, parent);
+            return;
+        }
+        const auto amount = [](double value) { return wxNumberFormatter::ToString(value, 2); };
+        const wxString summary = format_wxstr(_L(
+            "Estimated print time: %1% → %2%\nFilament (m): %3% → %4%\nSupport volume (mm³): %5% → %6%\nSupport removed (mm³): %7%"),
+            from_u8(m_original.time), from_u8(m_modified.time), amount(m_original.filament_mm / 1000.),
+            amount(m_modified.filament_mm / 1000.), amount(m_original.support_mm3), amount(m_modified.support_mm3),
+            amount(m_original.support_mm3 - m_modified.support_mm3));
+        wxMessageBox(summary, _L("Compare slices"), wxOK | wxICON_INFORMATION, parent);
+    }
+
+private:
+    struct Estimate {
+        std::string time;
+        double filament_mm = 0.;
+        double support_mm3 = 0.;
+    };
+
+    Estimate estimate(Ctl &ctl, int offset, const std::string &status)
+    {
+        namespace fs = boost::filesystem;
+        const auto path = fs::temp_directory_path() / fs::unique_path("uno-overhang-%%%%-%%%%-%%%%.gcode");
+        ScopeGuard cleanup([&path] {
+            boost::system::error_code err;
+            fs::remove(path, err);
+            fs::remove(path.string() + ".tmp", err);
+        });
+        Print print;
+        print.set_status_callback([&](const PrintBase::SlicingStatus &progress) {
+            if (ctl.was_canceled())
+                print.cancel();
+            else if (progress.percent >= 0)
+                ctl.update_status(offset + std::min(progress.percent, 100) / 2, status);
+        });
+        print.apply(m_model, m_config);
+        const auto error = print.validate();
+        if (!error.string.empty())
+            throw std::runtime_error(error.string);
+        print.process();
+        if (ctl.was_canceled())
+            return {};
+        GCodeProcessorResult result;
+        print.export_gcode(path.string(), &result);
+        const auto &statistics = print.print_statistics();
+        double support = 0.;
+        for (const auto &[tool, volume] : result.print_statistics.support_volumes_per_extruder)
+            support += volume;
+        return {statistics.estimated_normal_print_time, statistics.total_used_filament, support};
+    }
+
+    Model m_model;
+    DynamicPrintConfig m_config;
+    TriangleMesh m_corrected;
+    bool m_clear_enforcers;
+    wxWeakRef<wxWindow> m_parent;
+    Estimate m_original;
+    Estimate m_modified;
+};
+
+static bool confirm_overhang_chamfer(wxWindow *parent, const ModelObject &object, const Transform3d &transform, bool clear_enforcers,
+    const indexed_triangle_set &original, const indexed_triangle_set &highlighted, const SmartOverhang::Chamfer &candidate)
+{
+    wxDialog dialog(parent, wxID_ANY, _L("Smart Overhang"));
+    auto *layout = new wxBoxSizer(wxVERTICAL);
+    auto *views = new wxBoxSizer(wxHORIZONTAL);
+    const BoundingBoxf3 bounds = bounding_box(original);
+    const Vec3f slope = candidate.changed_shape.vertices[1] - candidate.changed_shape.vertices[0];
+    const int axis = std::abs(slope.x()) > std::abs(slope.y()) ? 0 : 1;
+    const auto add_view = [&](const wxString &caption, const indexed_triangle_set &mesh,
+                              const indexed_triangle_set &overlay, bool modified) {
+        auto *view_layout = new wxBoxSizer(wxVERTICAL);
+        view_layout->Add(new wxStaticText(&dialog, wxID_ANY, caption), 0, wxBOTTOM, 6);
+        auto *panel = new wxPanel(&dialog);
+        panel->SetMinSize(dialog.FromDIP(wxSize(220, 170)));
+        panel->SetBackgroundStyle(wxBG_STYLE_PAINT);
+        view_layout->Add(panel, 1, wxEXPAND);
+        views->Add(view_layout, 1, wxEXPAND | (modified ? wxLEFT : 0), 12);
+
+        panel->Bind(wxEVT_PAINT, [panel, bounds, axis, &mesh, &overlay, modified, removed = candidate.removes_material](wxPaintEvent &) {
+            wxAutoBufferedPaintDC dc(panel);
+            dc.SetBackground(wxBrush(panel->GetBackgroundColour()));
+            dc.Clear();
+            const wxSize size = panel->GetClientSize();
+            const double margin = panel->FromDIP(12);
+            const double scale = std::min((size.x - 2. * margin) / bounds.size()[axis],
+                                          (size.y - 2. * margin) / bounds.size().z());
+            if (scale <= 0.)
+                return;
+            const Vec3d center = bounds.center();
+            const auto project = [&](const Vec3f &vertex) {
+                return wxPoint(int(std::lround(size.x / 2. + (vertex[axis] - center[axis]) * scale)),
+                               int(std::lround(size.y / 2. - (vertex.z() - center.z()) * scale)));
+            };
+            const auto draw = [&](const indexed_triangle_set &faces, wxColour color, bool edge) {
+                dc.SetPen(edge ? wxPen(color, panel->FromDIP(2)) : *wxTRANSPARENT_PEN);
+                dc.SetBrush(wxBrush(color));
+                for (const auto &face : faces.indices) {
+                    const wxPoint points[] = {project(faces.vertices[face[0]]), project(faces.vertices[face[1]]),
+                                              project(faces.vertices[face[2]])};
+                    if (edge)
+                        dc.DrawLines(3, points);
+                    else
+                        dc.DrawPolygon(3, points);
+                }
+            };
+            draw(mesh, wxColour(112, 119, 128), false);
+            const wxColour changed = removed ? wxColour(226, 118, 32) : wxColour(24, 149, 83);
+            draw(overlay, modified ? changed : wxColour(207, 48, 48), !modified);
+        });
+    };
+    add_view(_L("Original model"), original, highlighted, false);
+    add_view(_L("Model with chamfer"), candidate.mesh, candidate.changed_shape, true);
+    layout->Add(views, 1, wxEXPAND | wxALL, 12);
+    layout->Add(new wxStaticText(&dialog, wxID_ANY,
+        format_wxstr(candidate.removes_material ? _L("The chamfer removes %1% mm³. Apply it to the selected part?") :
+                                                _L("The chamfer adds %1% mm³. Apply it to the selected part?"),
+                     wxNumberFormatter::ToString(candidate.volume, 2))), 0, wxLEFT | wxRIGHT | wxBOTTOM, 12);
+    auto *compare = new wxButton(&dialog, wxID_ANY, _L("Compare slices"));
+    compare->Bind(wxEVT_BUTTON, [&](wxCommandEvent &) {
+        auto *plater = wxGetApp().plater();
+        auto &worker = plater->get_ui_job_worker();
+        if (!worker.is_idle() || plater->is_background_process_slicing()) {
+            wxMessageBox(_L("Wait for the current slice to finish."), _L("Compare slices"),
+                         wxOK | wxICON_INFORMATION, &dialog);
+            return;
+        }
+        TriangleMesh corrected(candidate.mesh);
+        corrected.transform(transform.inverse(), true);
+        auto job = std::make_shared<CompareOverhangSlices>(object, std::move(corrected),
+                                                           wxGetApp().preset_bundle->full_config(), clear_enforcers, &dialog);
+        if (worker.push(std::move(job)))
+            compare->Disable();
+    });
+    layout->Add(compare, 0, wxLEFT | wxRIGHT, 12);
+    auto *buttons = dialog.CreateSeparatedButtonSizer(wxOK | wxCANCEL);
+    layout->Add(buttons, 0, wxEXPAND | wxALL, 12);
+    if (auto *cancel = wxDynamicCast(dialog.FindWindow(wxID_CANCEL), wxButton))
+        cancel->SetDefault();
+    dialog.SetSizerAndFit(layout);
+    dialog.CentreOnParent();
+    return dialog.ShowModal() == wxID_OK;
+}
 
 GLGizmoFdmSupports::GLGizmoFdmSupports(GLCanvas3D& parent, const std::string& icon_filename, unsigned int sprite_id)
     : GLGizmoPainterBase(parent, icon_filename, sprite_id), m_current_tool(ImGui::CircleButtonIcon)
@@ -464,6 +689,149 @@ void GLGizmoFdmSupports::on_render_input_window(float x, float y, float bottom_l
     ImGui::BBLDragFloat("##angle_threshold_deg_input", &m_highlight_by_angle_threshold_deg, 0.05f, 0.0f, 0.0f, "%.2f");
 
     ImGui::Separator();
+
+    if (wxGetApp().get_mode() == comExpertPlus) {
+        if (m_imgui->button(_L("Highlight areas for Smart Overhang"))) {
+            const auto &config = wxGetApp().preset_bundle->prints.get_edited_preset().config;
+            const auto &printer = wxGetApp().preset_bundle->printers.get_edited_preset().config;
+            const double nozzle = printer.opt_float("nozzle_diameter", 0);
+            const double height = config.opt_float("layer_height");
+            const double wall_width = config.get_abs_value("outer_wall_line_width", nozzle);
+            const double width = wall_width > 0. ? wall_width : nozzle;
+            const double overlap = config.get_abs_value("support_threshold_overlap", width);
+            if (height > 0. && width > 0. && std::isfinite(height) && std::isfinite(width) && std::isfinite(overlap)) {
+                const double allowable_overhang = width - std::clamp(overlap, 0., width);
+                m_highlight_by_angle_threshold_deg = float(std::atan2(height, allowable_overhang) * 180. / M_PI);
+                m_parent.set_slope_normal_angle(90.f - m_highlight_by_angle_threshold_deg);
+                m_parent.use_slope(true);
+                m_parent.set_as_dirty();
+            }
+        }
+        const auto underline = [] {
+            const ImVec2 lower = ImGui::GetItemRectMax();
+            const ImVec2 upper = ImGui::GetItemRectMin();
+            ImGui::GetWindowDrawList()->AddLine(ImVec2(upper.x, lower.y), lower, IM_COL32(209, 50, 50, 255), 2.f);
+        };
+        underline();
+
+        const bool automatic = m_imgui->button(_L("Suggest a chamfer for an overhang"));
+        underline();
+        if (m_imgui->button(_L("Add chamfer to painted overhang")) || automatic) {
+            auto *plater = wxGetApp().plater();
+            const auto *selection = m_c->selection_info();
+            ModelObject *object = selection->model_object();
+            const int instance = selection->get_active_instance();
+            if (object->volumes.size() != 1 || !object->volumes.front()->is_model_part() ||
+                m_triangle_selectors.size() != 1 || object->instances.size() != 1 || instance != 0) {
+                wxMessageBox(_L("Select one solid part and paint a flat rectangular overhang to add a chamfer."),
+                             _L("Smart Overhang"), wxOK | wxICON_INFORMATION, plater);
+            } else {
+                ModelVolume *volume = object->volumes.front();
+                auto painted = m_triangle_selectors.front()->get_facets(EnforcerBlockerType::ENFORCER);
+                if (!automatic && painted.indices.empty()) {
+                    wxMessageBox(_L("Paint the rectangular underside using the support enforcer before adding a chamfer."),
+                                 _L("Smart Overhang"), wxOK | wxICON_INFORMATION, plater);
+                } else {
+                    wxDialog dialog(plater, wxID_ANY, _L("Smart Overhang"));
+                    auto *layout = new wxBoxSizer(wxVERTICAL);
+                    auto *fields = new wxFlexGridSizer(2, 8, 12);
+                    fields->AddGrowableCol(1);
+                    const auto add_field = [&](const wxString &label, double initial_value) {
+                        fields->Add(new wxStaticText(&dialog, wxID_ANY, label), 0, wxALIGN_CENTER_VERTICAL);
+                        auto *entry = new wxTextCtrl(&dialog, wxID_ANY, wxNumberFormatter::ToString(initial_value, 2));
+                        fields->Add(entry, 1, wxEXPAND);
+                        return entry;
+                    };
+                    auto *depth_input = add_field(_L("Maximum chamfer depth in millimeters"), 3.);
+                    auto *area_input = add_field(_L("Minimum selected area in square millimeters"), 1.);
+                    auto *angle_input = add_field(_L("Chamfer angle from the build plate in degrees"),
+                        m_highlight_by_angle_threshold_deg > 0.f ? m_highlight_by_angle_threshold_deg : 45.);
+                    fields->Add(new wxStaticText(&dialog, wxID_ANY, _L("Chamfer method")), 0, wxALIGN_CENTER_VERTICAL);
+                    auto *methods = new wxChoice(&dialog, wxID_ANY);
+                    methods->Append(_L("Add material"));
+                    methods->Append(_L("Remove material"));
+                    methods->Append(_L("Add or remove material"));
+                    methods->SetSelection(0);
+                    fields->Add(methods, 1, wxEXPAND);
+                    layout->Add(fields, 0, wxALL | wxEXPAND, 12);
+                    layout->Add(dialog.CreateSeparatedButtonSizer(wxOK | wxCANCEL), 0, wxALL | wxEXPAND, 12);
+                    dialog.SetSizerAndFit(layout);
+                    dialog.CentreOnParent();
+
+                    double maximum_drop = 0., minimum_area = 0., angle = 0.;
+                    if (dialog.ShowModal() == wxID_OK &&
+                        wxNumberFormatter::FromString(depth_input->GetValue(), &maximum_drop) &&
+                        wxNumberFormatter::FromString(area_input->GetValue(), &minimum_area) &&
+                        wxNumberFormatter::FromString(angle_input->GetValue(), &angle)) {
+                        const Transform3d transform = object->instances[instance]->get_matrix() * volume->get_matrix();
+                        TriangleMesh source(volume->mesh());
+                        source.transform(transform, true);
+                        TriangleMesh patch(std::move(painted));
+                        patch.transform(transform, true);
+                        TriangleMesh protected_faces(m_triangle_selectors.front()->get_facets(EnforcerBlockerType::BLOCKER));
+                        protected_faces.transform(transform, true);
+                        auto candidate = [&] {
+                            wxBusyCursor busy;
+                            const double radians = angle * M_PI / 180.;
+                            constexpr SmartOverhang::ChamferMethod method_values[] = {
+                                SmartOverhang::ChamferMethod::Add, SmartOverhang::ChamferMethod::Remove, SmartOverhang::ChamferMethod::Either};
+                            const auto method = method_values[std::max(0, methods->GetSelection())];
+                            if (automatic) {
+                                auto detected = SmartOverhang::detect_rectangular_chamfer(source.its, radians,
+                                                                                         maximum_drop, minimum_area, method, &protected_faces.its);
+                                if (detected) {
+                                    patch = TriangleMesh(std::move(detected->underside));
+                                    return std::optional<SmartOverhang::Chamfer>(std::move(detected->chamfer));
+                                }
+                                return std::optional<SmartOverhang::Chamfer>{};
+                            }
+                            return SmartOverhang::plan_rectangular_chamfer(source.its, patch.its,
+                                                                         radians, maximum_drop, minimum_area, method, &protected_faces.its);
+                        }();
+                        if (!candidate) {
+                            wxMessageBox(automatic ? _L("No compatible rectangular overhang was found.") :
+                                         _L("The selected area cannot be chamfered with these settings."),
+                                         _L("Smart Overhang"), wxOK | wxICON_INFORMATION, plater);
+                        } else if (confirm_overhang_chamfer(plater, *object, transform, !automatic, source.its, patch.its, *candidate)) {
+                            TriangleMesh corrected(std::move(candidate->mesh));
+                            corrected.transform(transform.inverse(), true);
+                            const ObjectID object_id = object->id();
+                            const ObjectID volume_id = volume->id();
+                            plater->CallAfter([plater, object_id, volume_id, automatic, mesh = std::move(corrected)]() mutable {
+                                auto &objects = wxGetApp().model().objects;
+                                const auto target = std::find_if(objects.begin(), objects.end(),
+                                    [object_id](const ModelObject *item) { return item->id() == object_id; });
+                                if (target == objects.end() || (*target)->volumes.size() != 1 ||
+                                    (*target)->volumes.front()->id() != volume_id)
+                                    return;
+                                plater->take_snapshot(automatic ? _u8L("Suggest a chamfer for an overhang") :
+                                                                         _u8L("Add chamfer to painted overhang"));
+                                ModelVolume *part = (*target)->volumes.front();
+                                const auto painting = part->save_painting();
+                                plater->canvas3D()->get_gizmos_manager().reset_all_states();
+                                part->set_mesh(std::move(mesh));
+                                part->restore_painting(painting);
+                                // The enforcer marks identify the edited underside. Keep the other painting.
+                                if (!automatic) {
+                                    EnforcerBlockerStateMap state_map;
+                                    for (size_t i = 0; i < state_map.size(); ++i)
+                                        state_map[i] = static_cast<EnforcerBlockerType>(i);
+                                    state_map[size_t(EnforcerBlockerType::ENFORCER)] = EnforcerBlockerType::NONE;
+                                    part->supported_facets.remap_states(*part, state_map);
+                                }
+                                part->calculate_convex_hull();
+                                part->invalidate_convex_hull_2d();
+                                part->set_new_unique_id();
+                                (*target)->invalidate_bounding_box();
+                                plater->changed_mesh(int(target - objects.begin()));
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        underline();
+    }
 
     render_tooltip_button(x, y);
 

@@ -508,7 +508,8 @@ void ConfigManipulation::update_print_fff_config(DynamicPrintConfig* config, con
         is_msg_dlg_already_exist = false;
     }
 
-    if (config->opt_bool("alternate_extra_wall") &&
+    const auto *slope_perimeters_only = config->option<ConfigOptionBool>("slope_perimeters_only");
+    if ((!slope_perimeters_only || !slope_perimeters_only->value) && config->opt_bool("alternate_extra_wall") &&
         (config->opt_enum<EnsureVerticalShellThickness>("ensure_vertical_shell_thickness") == evstAll)) {
         wxString msg_text = _(L("Alternate extra wall doesn't work well when ensure vertical shell thickness is set to All."));
 
@@ -813,13 +814,32 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
 
     bool have_perimeters = config->opt_int("wall_loops") > 0;
     const wxString wall_loops_reason = _L("Set wall loops above zero to use this setting.");
-    for (auto el : { "extra_perimeters_on_overhangs", "ensure_vertical_shell_thickness", "detect_thin_wall", "detect_overhang_wall",
+    for (auto el : { "slope_perimeters_only", "detect_thin_wall", "detect_overhang_wall",
         "seam_position", "staggered_inner_seams", "wall_sequence", "outer_wall_line_width" })
         toggle_field(el, have_perimeters, -1, wall_loops_reason);
+    const auto *coasting = config->option<ConfigOptionBool>("coasting_enabled");
+    const bool coasting_on = coasting != nullptr && coasting->value;
+    const auto coasting_reason = _L("Enable intelligent coasting to edit this setting.");
+    const auto *combing = config->option<ConfigOptionEnum<RetractionCombing>>("retraction_combing");
+    const bool combing_on = combing != nullptr && combing->value != RetractionCombing::Off;
+    for (const auto *key : { "combing_max_travel", "combing_max_detour", "combing_wall_clearance", "combing_force_retract" })
+        toggle_field(key, combing_on);
+    for (const auto *key : { "coasting_volume", "coasting_minimum_volume", "coasting_maximum_distance",
+                             "coasting_speed", "coasting_outer_walls", "coasting_inner_walls",
+                             "coasting_infill", "coasting_adaptive", "coasting_before_retraction_only" })
+        toggle_field(key, coasting_on, -1, coasting_reason);
+    const auto *slope_perimeters_only = config->option<ConfigOptionBool>("slope_perimeters_only");
+    const bool limit_sloped_walls = slope_perimeters_only && slope_perimeters_only->value;
+    const wxString slope_wall_reason = limit_sloped_walls
+        ? _L("Disable perimeter-only sloped walls to edit this setting.") : wall_loops_reason;
+    for (auto el : {"extra_perimeters_on_overhangs", "ensure_vertical_shell_thickness"})
+        toggle_field(el, have_perimeters && !limit_sloped_walls, -1, slope_wall_reason);
     for (auto el : { "inner_wall_speed", "outer_wall_speed", "small_perimeter_speed", "small_perimeter_threshold" })
         toggle_field(el, have_perimeters, variant_index, wall_loops_reason);
 
     bool have_infill = config->option<ConfigOptionPercent>("sparse_infill_density")->value > 0;
+    toggle_field("small_feature_reinforcement_density", config->opt_bool("small_feature_reinforcement"), -1,
+                 _L("Enable automatic reinforcement of small features to edit the density."));
     // sparse_infill_filament_id uses the same logic as in Print::extruders()
     for (auto el : { "sparse_infill_pattern", "infill_combination", "fill_multiline","infill_direction",
                      "infill_complete_top",
@@ -905,6 +925,8 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
     bool has_solid_infill = has_top_shell_layers || has_bottom_shell;
     toggle_line("sparse_infill_smooth_factor", have_infill && is_smoothable_infill_pattern(pattern, config->opt_int("fill_multiline")), -1, _L("Use nonzero sparse infill density and an infill pattern and multiline setting that support infill smoothing."));
     toggle_field("top_surface_pattern", has_top_shell, -1, top_shell_reason);
+    toggle_field("sub_top_infill_pattern", has_top_shell, -1, top_shell_reason);
+    toggle_field("infill_density_under_top", has_top_shell, -1, top_shell_reason);
     toggle_field("bottom_surface_pattern", has_bottom_shell, -1, bottom_shell_reason);
     toggle_field("top_surface_density", has_top_shell_layers, -1, top_shell_layers_reason);
     toggle_field("bottom_surface_density", has_bottom_shell, -1, bottom_shell_reason);
@@ -1231,6 +1253,17 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
     bool have_avoid_crossing_perimeters = config->opt_bool("reduce_crossing_wall");
     toggle_line("max_travel_detour_distance", have_avoid_crossing_perimeters, -1, _L("Enable avoiding crossing walls to edit the maximum travel detour distance."));
 
+    const bool nonplanar = config->opt_bool("use_nonplanar_layers");
+    toggle_line("nonplanar_layers_angle", nonplanar);
+    toggle_line("nonplanar_layers_height", nonplanar);
+    toggle_line("nonplanar_head_clearance_z", nonplanar);
+    toggle_line("nonplanar_head_half_width", nonplanar);
+    toggle_line("nonplanar_head_half_depth", nonplanar);
+    toggle_line("set_nonplanar_top_surface_flow_ratio", nonplanar);
+    toggle_line("set_nonplanar_top_surface_direction", nonplanar);
+    toggle_line("nonplanar_top_surface_flow_ratio", nonplanar && config->opt_bool("set_nonplanar_top_surface_flow_ratio"));
+    toggle_line("nonplanar_top_surface_direction", nonplanar && config->opt_bool("set_nonplanar_top_surface_direction"));
+
     bool has_set_other_flow_ratios = config->opt_bool("set_other_flow_ratios");
     for (auto el : {"first_layer_flow_ratio", "outer_wall_flow_ratio", "inner_wall_flow_ratio", "overhang_flow_ratio", "sparse_infill_flow_ratio", "internal_solid_infill_flow_ratio", "gap_fill_flow_ratio", "support_flow_ratio", "support_interface_flow_ratio"})
         toggle_line(el, has_set_other_flow_ratios, -1, _L("Enable setting other flow ratios to use this setting."));
@@ -1270,6 +1303,12 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
         "min_bead_width", "wall_distribution_count", "initial_layer_min_bead_width", "wall_maximum_resolution", "wall_maximum_deviation"})
         toggle_line(el, have_arachne, -1, _L("Select the Arachne wall generator to use this setting."));
     toggle_field("detect_thin_wall", !have_arachne, -1, _L("Thin wall detection is unavailable with the Arachne wall generator."));
+    const wxString classic_gap_fill_reason = _L("Select the Classic wall generator to edit perimeter gap widths.");
+    toggle_field("expert_gap_fill_min_width", !have_arachne, -1, classic_gap_fill_reason);
+    toggle_field("expert_gap_fill_max_width", !have_arachne, -1, classic_gap_fill_reason);
+    const wxString classic_walls_reason = _L("Select the Classic wall generator to use these wall settings.");
+    toggle_field("minimum_hole_wall_loops", !have_arachne, -1, classic_walls_reason);
+    toggle_field("continuous_inner_walls", !have_arachne, -1, classic_walls_reason);
 
     // Orca
     auto is_role_based_wipe_speed = config->opt_bool("role_based_wipe_speed");

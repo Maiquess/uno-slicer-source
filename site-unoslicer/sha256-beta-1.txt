@@ -1,0 +1,3 @@
+c83377bd8bbff7596cbd3e164f55cdcc2445c40581c9e5c6174d299471419cc2  UnoSlicer-beta.1-Windows-x64-Setup.exe
+a5c5b30fa58af9a5353a96e8fd3410776c45a6b73d6c30ab8c00ee5c72aa0371  UnoSlicer-beta.1-Windows-x64.zip
+e8c1169c4af66c3184d7ee110713d4be04befe671fa358e2c1591ee840553b03  UnoSlicer-beta.1-Linux-x86_64.AppImage

@@ -16,7 +16,7 @@ bool PathVertex::is_extrusion() const
 
 bool PathVertex::is_travel() const
 {
-    return type == EMoveType::Travel;
+    return type == EMoveType::Travel || type == EMoveType::Coast || type == EMoveType::CombedTravel;
 }
 
 bool PathVertex::is_wipe() const

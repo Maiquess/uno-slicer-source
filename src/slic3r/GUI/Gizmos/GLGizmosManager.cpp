@@ -3,6 +3,7 @@
 #include "slic3r/GUI/3DScene.hpp"
 #include "slic3r/GUI/Camera.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
+#include "libslic3r/Config.hpp"
 #include "slic3r/GUI/Shortcuts.hpp"
 #include "slic3r/GUI/GUI_ObjectList.hpp"
 #include "slic3r/GUI/Plater.hpp"
@@ -86,6 +87,23 @@ GLGizmosManager::GLGizmosManager(GLCanvas3D& parent)
     m_timer_set_color.Bind(wxEVT_TIMER, &GLGizmosManager::on_set_color_timer, this);
 }
 
+static bool hide_prepare_gizmo_in_basic(GLGizmosManager::EType type)
+{
+    using Gizmo = GLGizmosManager;
+    switch (type) {
+    case Gizmo::Move:
+    case Gizmo::MeshBoolean:
+    case Gizmo::FdmSupports:
+    case Gizmo::FuzzySkin:
+    case Gizmo::TextureDisplacement:
+    case Gizmo::Emboss:
+    case Gizmo::Assembly:
+        return true;
+    default:
+        return false;
+    }
+}
+
 std::vector<size_t> GLGizmosManager::get_selectable_idxs() const
 {
     std::vector<size_t> out;
@@ -100,8 +118,9 @@ std::vector<size_t> GLGizmosManager::get_selectable_idxs() const
                 out.push_back(i);
     }
     else {
+        const bool basic = m_parent.get_canvas_type() == GLCanvas3D::CanvasView3D && wxGetApp().get_mode() == comBasic;
         for (size_t i = 0; i < m_gizmos.size(); ++i)
-            if (m_gizmos[i]->is_selectable())
+            if ((!basic || !hide_prepare_gizmo_in_basic(static_cast<EType>(i))) && m_gizmos[i]->is_selectable())
                 out.push_back(i);
     }
     return out;
@@ -432,8 +451,10 @@ void GLGizmosManager::refresh_on_off_state()
         return;
 
     // FS: Why update data after Undefined gizmo activation?
-    if (!m_gizmos[m_current]->is_activable() && activate_gizmo(Undefined))
-        update_data(); 
+    const bool hidden = m_parent.get_canvas_type() == GLCanvas3D::CanvasView3D &&
+                        wxGetApp().get_mode() == comBasic && hide_prepare_gizmo_in_basic(m_current);
+    if ((hidden || !m_gizmos[m_current]->is_activable()) && activate_gizmo(Undefined))
+        update_data();
 }
 
 void GLGizmosManager::reset_all_states()

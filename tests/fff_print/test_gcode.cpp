@@ -2,17 +2,30 @@
 #include <catch2/generators/catch_generators.hpp>
 
 #include <catch2/catch_message.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <catch2/catch_tostring.hpp>
 #include <boost/filesystem/operations.hpp>
 #include "libslic3r/BoundingBox.hpp"
 #include "libslic3r/Config.hpp"
 #include "libslic3r/calib.hpp"
 #include "libslic3r/ExtrusionEntity.hpp"
+#include "libslic3r/GCode/AvoidCrossingPerimeters.hpp"
+#include "libslic3r/Layer.hpp"
+#include "libslic3r/Line.hpp"
+#include "libslic3r/GCode/Coasting.hpp"
+#include "libslic3r/GCode/NonPlanarStroke.hpp"
+#include "libslic3r/GCode/SeamNotch.hpp"
+#include "libslic3r/GCode/GCodeProcessor.hpp"
 #include "libslic3r/GCodeReader.hpp"
+#include "libslic3r/GCodeWriter.hpp"
 #include "libslic3r/Model.hpp"
+#include "libslic3r/NonPlanarClearance.hpp"
+#include "libslic3r/NonPlanarSurface.hpp"
+#include "libslic3r/NonPlanarTrajectory.hpp"
 #include "libslic3r/ModelArrange.hpp"
 #include "libslic3r/Print.hpp"
 #include "libslic3r/PrintConfig.hpp"
+#include "libslic3r/Slicing.hpp"
 #include "libslic3r/Preset.hpp"
 #include "libslic3r/PresetBundle.hpp"
 
@@ -21,10 +34,13 @@
 
 #include "libslic3r/TriangleMesh.hpp"
 #include "libslic3r/Point.hpp"
+#include "libslic3r/Polyline.hpp"
 #include "libslic3r/libslic3r.h"
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstddef>
+#include <cstdlib>
 #include <fstream>
 #include <initializer_list>
 #if defined(__GLIBC__)
@@ -34,8 +50,10 @@
 #include <regex>
 #include <set>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 #include <catch2/matchers/catch_matchers.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
@@ -645,4 +663,425 @@ TEST_CASE("The temperature tower steps the temperature of the tool printing it",
         CHECK(temperatures == std::set<int>{190, 195, 200, 205, 210, 215, 220, 225, 230});
         CHECK(tools == std::set<std::string>{multi_tool ? "1" : "none"});
     }
+}
+
+TEST_CASE("Coasting converts the selected volume into a bounded end distance", "[GCode]")
+{
+    using namespace Slic3r::Coasting;
+    Settings settings{0.12, 0.18, 1.25, 75., false};
+    const auto nominal = plan_tail(20., 0.1, 50., 10., settings, 0.4);
+    REQUIRE(nominal);
+    CHECK_THAT(nominal->distance, Catch::Matchers::WithinAbs(1.2, 1e-9));
+    CHECK_THAT(nominal->speed, Catch::Matchers::WithinAbs(37.5, 1e-9));
+
+    CHECK_FALSE(plan_tail(1., 0.1, 50., 10., settings, 0.4));
+    CHECK_FALSE(plan_tail(1.4, 0.1, 50., 10., settings, 0.4));
+
+    settings.maximum_distance = 0.5;
+    const auto limited = plan_tail(20., 0.1, 50., 10., settings, 0.4);
+    REQUIRE(limited);
+    CHECK_THAT(limited->distance, Catch::Matchers::WithinAbs(0.5, 1e-9));
+
+    settings.maximum_distance = 1.25;
+    settings.adaptive = true;
+    settings.speed_percent = 150.;
+    const auto adaptive = plan_tail(20., 0.1, 50., 10., settings, 0.4);
+    REQUIRE(adaptive);
+    CHECK_THAT(adaptive->distance, Catch::Matchers::WithinAbs(0.6, 1e-9));
+    CHECK_THAT(adaptive->speed, Catch::Matchers::WithinAbs(50., 1e-9));
+}
+
+TEST_CASE("Coasting preserves the end of a segmented extrusion path", "[GCode]")
+{
+    const Slic3r::Polyline3 path(Slic3r::Points3{
+        Slic3r::Point3(0, 0, 0),
+        Slic3r::Point3(scale_(8.), 0., 0.),
+        Slic3r::Point3(scale_(8.), scale_(4.), 0.)});
+    Slic3r::Polyline3 extruding, coasting;
+    REQUIRE(Slic3r::Coasting::split_path(path, 4.5, extruding, coasting));
+    CHECK(extruding.first_point() == path.first_point());
+    CHECK(extruding.last_point() == coasting.first_point());
+    CHECK(coasting.last_point() == path.last_point());
+    CHECK_THAT(Slic3r::unscale<double>(coasting.length()), Catch::Matchers::WithinAbs(4.5, 1e-6));
+    CHECK_FALSE(Slic3r::Coasting::split_path(path, 12., extruding, coasting));
+}
+
+TEST_CASE("Coasting emits a marked move without filament advance", "[GCode][Regression]")
+{
+    const bool relative_extrusion = GENERATE(false, true);
+    auto config = Slic3r::DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({{"use_relative_e_distances", relative_extrusion},
+                                   {"enable_overhang_speed", false},
+                                   {"enable_arc_fitting", "disabled"},
+                                   {"layer_height", 0.2},
+                                   {"initial_layer_print_height", 0.2},
+                                   {"nozzle_diameter", "0.4"},
+                                   {"wall_loops", 2},
+                                   {"bottom_shell_layers", 2},
+                                   {"top_shell_layers", 2},
+                                   {"coasting_volume", 0.1},
+                                   {"coasting_minimum_volume", 0.2},
+                                   {"coasting_maximum_distance", 0.7},
+                                   {"coasting_speed", "80%"}});
+    const auto generate = [&](bool enabled, Slic3r::GCodeProcessorResult *result = nullptr) {
+        config.set_deserialize_strict({{"coasting_enabled", enabled}});
+        Slic3r::Print print;
+        Slic3r::Model model;
+        Slic3r::Test::init_print({Slic3r::make_cube(20., 20., 2.)}, print, model, config);
+        print.process();
+        return Slic3r::Test::gcode(print, result);
+    };
+    const auto baseline = generate(false);
+    CHECK(baseline.find(Slic3r::Coasting::begin_marker) == std::string::npos);
+
+    Slic3r::GCodeProcessorResult preview;
+    const auto gcode = generate(true, &preview);
+    CHECK(std::any_of(preview.moves.begin(), preview.moves.end(), [](const auto &move) {
+        return move.type == Slic3r::EMoveType::Coast;
+    }));
+    Slic3r::GCodeReader reader;
+    reader.apply_config(config);
+    bool inside_coasting = false;
+    size_t starts = 0, ends = 0, moves_without_extrusion = 0, moves_with_extrusion = 0;
+    reader.parse_buffer(gcode, [&](const Slic3r::GCodeReader &, const Slic3r::GCodeReader::GCodeLine &line) {
+        if (line.comment() == "UNO_COASTING_BEGIN") {
+            ++starts;
+            inside_coasting = true;
+        } else if (line.comment() == "UNO_COASTING_END") {
+            ++ends;
+            inside_coasting = false;
+        } else if (inside_coasting && line.cmd_is("G1") && (line.has_x() || line.has_y())) {
+            if (line.has_e())
+                ++moves_with_extrusion;
+            else
+                ++moves_without_extrusion;
+        }
+    });
+    CHECK(starts > 0);
+    CHECK(starts == ends);
+    CHECK(moves_without_extrusion >= starts);
+    CHECK(moves_with_extrusion == 0);
+}
+
+TEST_CASE("Retraction combing respects interior travel length and clearance", "[GCode][Regression]")
+{
+    Print print;
+    Model model;
+    Test::init_print({make_cube(20., 20., 2.)}, print, model);
+    print.process();
+    const Layer &layer = *print.objects().front()->layers().at(3);
+    REQUIRE(layer.lslices_bboxes.size() == 1);
+    const BoundingBox &box = layer.lslices_bboxes.front();
+    const Point center = box.center();
+    const Line short_move{center, center + Point::new_scale(2., 0.)};
+    const Line wall_move{center, Point{box.max.x() - scaled<coord_t>(0.1), center.y()}};
+    AvoidCrossingPerimeters routing;
+    routing.reset_once_modifiers();
+
+    CHECK(routing.comb_inside(layer, RetractionCombing::Internal, short_move, 0.4, 4., 0.).has_value());
+    CHECK_FALSE(routing.comb_inside(layer, RetractionCombing::Internal, short_move, 0.4, 1., 0.).has_value());
+    CHECK_FALSE(routing.comb_inside(layer, RetractionCombing::Internal, wall_move, 0.4, 0., 0.).has_value());
+    CHECK_FALSE(routing.comb_inside(layer, RetractionCombing::Off, short_move, 0.4, 4., 0.).has_value());
+}
+
+TEST_CASE("Retraction combing detours around holes within the distance budget", "[GCode][Regression]")
+{
+    Print print;
+    Model model;
+    Test::init_print({make_cube(20., 20., 2.)}, print, model);
+    print.process();
+    Layer &layer = *print.get_object(size_t{0})->get_layer(3);
+    const auto point = [](double x, double y) { return Point::new_scale(x, y); };
+    layer.lslices = {ExPolygon(
+        {point(0., 0.), point(20., 0.), point(20., 20.), point(0., 20.)},
+        {point(8., 8.), point(8., 12.), point(12., 12.), point(12., 8.)})};
+    const Line direct{point(4., 10.), point(16., 10.)};
+    AvoidCrossingPerimeters routing;
+    routing.reset_once_modifiers();
+    CHECK_FALSE(routing.comb_inside(layer, RetractionCombing::Internal, direct, 0.4, 20., 0.));
+    const auto detour = routing.comb_inside(layer, RetractionCombing::Internal, direct, 0.4, 20., 6.);
+    REQUIRE(detour);
+    CHECK(detour->first_point() == direct.a);
+    CHECK(detour->last_point() == direct.b);
+    CHECK(detour->length() > direct.length());
+    CHECK(layer.lslices.front().contains(*detour));
+    CHECK_FALSE(routing.comb_inside(layer, RetractionCombing::Internal, direct, 0.4, 20., 0.1));
+}
+
+TEST_CASE("Retraction combing keeps wipe and Z-hop when travelling between objects", "[GCode][Regression]")
+{
+    auto config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({
+        {"combing_force_retract", true}, {"combing_max_travel", 0.},
+        {"wipe", "1"}, {"wipe_distance", "2"}, {"retract_before_wipe", "0%"}, {"retract_after_wipe", "0%"},
+        {"z_hop", "0.6"}, {"retraction_length", "1"}, {"retraction_minimum_travel", "0"},
+        {"layer_height", .2}, {"initial_layer_print_height", .2}, {"wall_loops", 2},
+        {"skirt_loops", 0}, {"brim_type", "no_brim"}, {"enable_arc_fitting", "disabled"},
+    });
+    config.set_key_value("z_hop_types", new ConfigOptionEnumsGeneric{zhtNormal});
+    config.set_key_value("retract_lift_enforce", new ConfigOptionEnumsGeneric{rletAllSurfaces});
+    const auto check_crossings = [&](const char *mode) {
+        config.set_deserialize_strict("retraction_combing", mode);
+        Print print;
+        Model model;
+        Test::init_print({make_cube(20., 20., 2.), make_cube(20., 20., 2.)}, print, model, config);
+        REQUIRE(model.objects.size() == 2);
+        model.objects[0]->instances.front()->set_offset(Vec3d{60., 70., 0.});
+        model.objects[1]->instances.front()->set_offset(Vec3d{150., 70., 0.});
+        print.apply(model, config);
+
+        int between_objects = 0, wiped_between_objects = 0;
+        bool retracted = false, wiped = false, combed = false, printed = false;
+        double layer_z = 0.;
+        const std::string gcode = Test::gcode(print);
+        const auto &wipe_start = GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Wipe_Start);
+        GCodeReader reader;
+        reader.apply_config(config);
+        reader.parse_buffer(gcode, [&](const GCodeReader &self, const GCodeReader::GCodeLine &line) {
+            const auto comment = line.comment();
+            if (comment.find("Z:") == 0)
+                layer_z = std::stod(std::string(comment.substr(2)));
+            if (comment.find(wipe_start) == 0)
+                wiped = true;
+            if (comment == "UNO_COMBING_BEGIN")
+                combed = true;
+            else if (comment == "UNO_COMBING_END")
+                combed = false;
+            if (line.retracting(self))
+                retracted = true;
+            if (line.extruding(self) && line.dist_XY(self) > 0. && layer_z > 0.) {
+                retracted = wiped = false;
+                printed = true;
+            }
+            if (printed && layer_z > 0. && (line.cmd_is("G0") || line.cmd_is("G1")) &&
+                !line.has_e() && std::abs(line.new_X(self) - self.x()) > 50. &&
+                ((self.x() < 105. && line.new_X(self) > 105.) || (self.x() > 105. && line.new_X(self) < 105.))) {
+                ++between_objects;
+                CHECK(retracted);
+                wiped_between_objects += wiped;
+                CHECK_FALSE(combed);
+                CHECK(line.new_Z(self) > layer_z + .3);
+            }
+        });
+        CHECK(between_objects >= 2);
+        return std::make_pair(between_objects, wiped_between_objects);
+    };
+    const auto baseline = check_crossings("off");
+    const auto with_combing = check_crossings("internal");
+    CHECK(baseline.second > 0);
+    CHECK(with_combing.first == baseline.first);
+    CHECK(with_combing.second == baseline.second);
+}
+
+TEST_CASE("Coasting before retraction checks the travel to the next perimeter", "[GCode][Regression]")
+{
+    const std::string flavor = GENERATE(std::string("klipper"), std::string("marlin"));
+    CAPTURE(flavor);
+    auto config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({{"nozzle_diameter", "0.4"},
+                                   {"gcode_flavor", flavor},
+                                   {"enable_overhang_speed", false},
+                                   {"reduce_crossing_wall", false},
+                                   {"wall_loops", 2},
+                                   {"wall_sequence", "outer wall/inner wall"},
+                                   {"coasting_enabled", true},
+                                   {"coasting_before_retraction_only", true},
+                                   {"coasting_minimum_volume", 0.2},
+                                   {"retraction_length", "0.8"}});
+    const auto count_coasts = [&](const std::string &minimum_travel, const std::string &combing = "off") {
+        config.set_deserialize_strict("retraction_minimum_travel", minimum_travel);
+        config.set_deserialize_strict("retraction_combing", combing);
+        Print print;
+        Model model;
+        Test::init_print({make_cube(20., 20., 2.)}, print, model, config);
+        print.process();
+        GCodeProcessorResult preview;
+        Test::gcode(print, &preview);
+        return std::count_if(preview.moves.begin(), preview.moves.end(), [](const auto &move) {
+            return move.type == EMoveType::Coast;
+        });
+    };
+    CHECK(count_coasts("0.1") > 0);
+    CHECK(count_coasts("100") == 0);
+    // A route reaching the outer wall cannot stay inside the combing margin.
+    CHECK(count_coasts("100", "internal") > 0);
+}
+
+TEST_CASE("Non-planar head clearance covers the entire sloping move", "[GCode][Regression]")
+{
+    const NonPlanar::HeadEnvelope head{0.25, 5., 2., 12., 0.1};
+    const Vec3d start{0., 0., 1.};
+    const Vec3d end{10., 0., 2.};
+    const BoundingBoxf3 obstacle(Vec3d{4., -0.15, 2.1}, Vec3d{6., 0.15, 2.4});
+    const auto swept = NonPlanar::swept_head(start, end, head);
+    const auto at_start = NonPlanar::swept_head(start, start, head);
+    const auto at_end = NonPlanar::swept_head(end, end, head);
+
+    REQUIRE(swept);
+    REQUIRE(at_start);
+    REQUIRE(at_end);
+    CHECK_FALSE(NonPlanar::overlaps(at_start->tip, obstacle));
+    CHECK_FALSE(NonPlanar::overlaps(at_end->tip, obstacle));
+    CHECK(NonPlanar::overlaps(swept->tip, obstacle));
+
+    const NonPlanar::HeadEnvelope invalid{0.25, 5., 0., 12., 0.1};
+    CHECK_FALSE(NonPlanar::swept_head(start, end, invalid));
+}
+
+TEST_CASE("Non-planar clearance rejects unmodelled axes and collisions along the segment", "[GCode][Regression]")
+{
+    using namespace NonPlanar;
+    const HeadEnvelope head{.2, 1.5, 3., 8., .1};
+    const Vec3d start{1., 2., 2.};
+    const Vec3d end{9., 2., 2.5};
+    const BoundingBoxf3 axes(Vec3d{0., 0., 0.}, Vec3d{10., 10., 12.});
+    const BoundingBoxf3 below(Vec3d{3., 1., .5}, Vec3d{5., 3., 1.5});
+    const BoundingBoxf3 crossbar(Vec3d{4., 3., 6.}, Vec3d{5., 3.4, 7.});
+    CHECK(check_segment(start, end, head, axes, {below}) == Clearance::Clear);
+    CHECK(check_segment(start, end, head, axes, {crossbar}) == Clearance::Obstacle);
+    CHECK(check_segment(start, Vec3d{11., 2., 2.5}, head, axes, {}) == Clearance::AxisLimit);
+    CHECK(check_segment(start, end, head, BoundingBoxf3{}, {}) == Clearance::UnknownGeometry);
+}
+
+TEST_CASE("Non-planar top strokes limit extrusion speed and fall back on unsafe segments", "[GCode][Regression]")
+{
+    using namespace NonPlanar;
+    const HeadEnvelope head{.2, 1.5, 3., 8., .1};
+    const BoundingBoxf3 axes(Vec3d{0., 0., 0.}, Vec3d{12., 12., 15.});
+    const std::vector<SurfaceSample> samples{
+        {Vec3d{2., 2., 3.}, 2.8},
+        {Vec3d{3., 2., 3.1}, 2.9},
+        {Vec3d{4., 2., 3.2}, 3.}
+    };
+    auto limits = TrajectoryLimits{3.1, .15, .14, 1.1, .15, .25, .4, .45, 70., .8, 2., 500.};
+    const auto path = plan_top_stroke(samples, limits, head, axes, {});
+    REQUIRE(path);
+    REQUIRE(path->size() == 2);
+    const double length = std::hypot(1., .1);
+    CHECK_THAT(path->front().material_mm3, Catch::Matchers::WithinAbs(.2 * .4 * length, 1e-6));
+    CHECK_THAT(path->front().speed_mm_per_second, Catch::Matchers::WithinAbs(8. * length, 1e-6));
+    CHECK(path->back().to.isApprox(samples.back().position));
+
+    limits.max_acceleration = 4.;
+    const auto slow_path = plan_top_stroke(samples, limits, head, axes, {});
+    REQUIRE(slow_path);
+    CHECK_THAT(slow_path->front().speed_mm_per_second, Catch::Matchers::WithinAbs(std::sqrt(4. * length), 1e-6));
+    CHECK(slow_path->front().acceleration_mm_per_second_squared == 4.);
+
+    const BoundingBoxf3 obstacle(Vec3d{3.5, 2., 5.}, Vec3d{3.6, 2.2, 6.});
+    CHECK_FALSE(plan_top_stroke(samples, limits, head, axes, {obstacle}));
+    limits.max_slope = .05;
+    CHECK_FALSE(plan_top_stroke(samples, limits, head, axes, {}));
+}
+
+TEST_CASE("Non-planar projection follows an upper surface and simulates both approach and retreat", "[GCode][Regression]")
+{
+    using namespace NonPlanar;
+    indexed_triangle_set surface;
+    surface.vertices = {{0.f, 0.f, 3.f}, {10.f, 0.f, 4.f}, {10.f, 5.f, 4.f}, {0.f, 5.f, 3.f}};
+    surface.indices = {{0, 1, 2}, {0, 2, 3}};
+    const sla::IndexedMesh target(surface);
+    const auto limits = TrajectoryLimits{3.3, .15, .14, .45, .15, .25, .4, .45, 70., .8, 2., 500.};
+    const std::vector<Vec2d> stroke{Vec2d{2., 2.}, Vec2d{4., 2.}};
+    const auto substrate = [](const Vec2d &xy, double) -> std::optional<double> { return 2.8 + xy.x() * .1; };
+    const auto projected = project_top_stroke(stroke, target, limits, substrate);
+    REQUIRE(projected);
+    REQUIRE(projected->size() == 6);
+    CHECK_THAT(projected->front().position.z(), Catch::Matchers::WithinAbs(3.2, 1e-6));
+    CHECK_THAT(projected->back().position.z(), Catch::Matchers::WithinAbs(3.4, 1e-6));
+    CHECK_FALSE(project_top_stroke(stroke, target, limits,
+        [](const Vec2d &, double) -> std::optional<double> { return std::nullopt; }));
+
+    const HeadEnvelope head{.1, .25, .4, 1., .01};
+    const BoundingBoxf3 axes(Vec3d{0., 0., 0.}, Vec3d{10., 10., 15.});
+    const Vec3d incoming{1., 2., 3.}, outgoing{5., 2., 3.};
+    const auto simulation = simulate_top_stroke(*projected, limits, head, axes, {}, incoming, outgoing, 5.);
+    REQUIRE(simulation);
+    CHECK(simulation->entry.back().isApprox(projected->front().position));
+    CHECK(simulation->exit.back().isApprox(outgoing));
+    const BoundingBoxf3 blocked_entry(Vec3d{1.1, 1.95, 4.}, Vec3d{1.2, 2.05, 4.05});
+    CHECK_FALSE(simulate_top_stroke(*projected, limits, head, axes, {blocked_entry}, incoming, outgoing, 5.));
+}
+
+TEST_CASE("Non-planar G-code advances XYZ and extrusion only after simulating a stroke", "[GCode][Regression]")
+{
+    using namespace NonPlanar;
+    PrintConfig config;
+    config.gcode_flavor.value = gcfKlipper;
+    config.filament_diameter.values = {1.75};
+    config.filament_flow_ratio.values = {1.};
+    config.filament_map.values = {1};
+    GCodeWriter writer;
+    writer.apply_print_config(config);
+    writer.set_extruders({0});
+    writer.set_extruder(0);
+    writer.set_current_position_clear(true);
+    const Vec3d incoming{1., 2., 3.}, outgoing{5., 2., 3.};
+    writer.set_position(incoming);
+
+    const std::vector<SurfaceSample> samples{
+        {Vec3d{2., 2., 3.}, 2.8}, {Vec3d{3., 2.2, 3.1}, 2.9}, {Vec3d{4., 2.4, 3.2}, 3.}
+    };
+    const auto limits = TrajectoryLimits{3.1, .15, .15, 1.1, .15, .25, .4, .45, 70., .8, 2., 500.};
+    const HeadEnvelope head{.1, .25, .4, 1., .01};
+    const BoundingBoxf3 axes(Vec3d{0., 0., 0.}, Vec3d{10., 10., 15.});
+    const BoundingBoxf3 wall(Vec3d{1.1, 1.95, 4.}, Vec3d{1.2, 2.05, 4.05});
+    CHECK_FALSE(generate_top_stroke(writer, samples, limits, head, axes, {wall}, outgoing, 5., 750, 1.));
+    CHECK(writer.get_position().isApprox(incoming));
+
+    const auto gcode = generate_top_stroke(writer, samples, limits, head, axes, {}, outgoing, 5., 750, 1.);
+    REQUIRE(gcode);
+    CHECK(writer.get_position().isApprox(outgoing));
+    GCodeReader reader;
+    int three_axis_extrusions = 0;
+    reader.parse_buffer(*gcode, [&](const GCodeReader &current, const GCodeReader::GCodeLine &line) {
+        if (line.extruding(current) && line.has_x() && line.has_y() && line.has_z())
+            ++three_axis_extrusions;
+    });
+    CHECK(three_axis_extrusions == 2);
+}
+
+TEST_CASE("Process height ranges without a height override inherit the print layer height", "[GCode][Regression]")
+{
+    Print print;
+    Model model;
+    auto config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({{"layer_height", 0.24}, {"initial_layer_print_height", 0.2}});
+    Test::init_print({make_cube(10., 10., 4.)}, print, model, config);
+    const SlicingParameters &parameters = print.objects().front()->slicing_parameters();
+    t_layer_config_ranges ranges;
+    ranges[{0., 2.}].set_key_value("extruder", new ConfigOptionInt(0));
+    ranges[{2., 4.}].set_key_value("extruder", new ConfigOptionInt(0));
+    const auto profile = layer_height_profile_from_ranges(parameters, ranges);
+    REQUIRE(profile.size() >= 4);
+    CHECK_THAT(profile.back(), Catch::Matchers::WithinAbs(0.24, 1e-6));
+}
+
+TEST_CASE("Round seam recess moves into the material and leaves the opposite wall intact", "[GCode][Regression]")
+{
+    const bool hole = GENERATE(false, true);
+    const double radius = 8.;
+    const double pi = std::acos(-1.);
+    Polyline3 circle;
+    for (int i = 0; i < 48; ++i) {
+        const double angle = 2. * pi * i / 48.;
+        circle.append(Point3(coord_t(scale_(radius * std::cos(angle))), coord_t(scale_(radius * std::sin(angle))), coord_t(0)));
+    }
+    circle.append(circle.points.front());
+    ExtrusionPath wall(erExternalPerimeter, .08, .44f, .2f);
+    wall.polyline = circle;
+    ExtrusionLoop loop(std::move(wall));
+
+    REQUIRE(SeamNotch::recess_round_loop(loop, hole, .08, .8));
+    const auto &points = loop.paths.front().polyline.points;
+    REQUIRE(points.front() == points.back());
+    CHECK_THAT(unscale<double>(points.front().x()), Catch::Matchers::WithinAbs(radius + (hole ? .08 : -.08), 1e-4));
+    CHECK(std::find(points.begin(), points.end(), circle.points[24]) != points.end());
+
+    ExtrusionPath rectangular_wall(erExternalPerimeter, .08, .44f, .2f);
+    rectangular_wall.polyline = Polyline3(Points3{
+        Point3(0, 0, 0), Point3(coord_t(scale_(8.)), coord_t(0), coord_t(0)),
+        Point3(coord_t(scale_(8.)), coord_t(scale_(8.)), coord_t(0)), Point3(coord_t(0), coord_t(scale_(8.)), coord_t(0)), Point3(0, 0, 0)});
+    ExtrusionLoop rectangle(std::move(rectangular_wall));
+    CHECK_FALSE(SeamNotch::recess_round_loop(rectangle, false, .08, .8));
 }

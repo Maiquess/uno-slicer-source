@@ -64,8 +64,11 @@ int json_int_or(const nlohmann::json& j, const char* key, int fallback)
 wxString mode_label(ConfigOptionMode mode)
 {
     switch (mode) {
+    case comBasic: return _L_CONTEXT("Basic", "Settings Mode");
     case comAdvanced: return _L_CONTEXT("Advanced", "Settings Mode");
     case comExpert: return _L_CONTEXT("Expert", "Settings Mode");
+    // TRN: This is the highest regular visibility level, above the existing Expert level.
+    case comExpertPlus: return _L_CONTEXT("Expert Plus", "Settings Mode");
     case comDevelop: return _L_CONTEXT("Developer", "Settings Mode");
     default: return _L_CONTEXT("Simple", "Settings Mode");
     }
@@ -131,6 +134,8 @@ nlohmann::json speed_dial_ui_strings()
         {"sd_unpin", _u8L("Unpin")},
         {"sd_mode_advanced", _u8L_CONTEXT("Advanced", "Settings Mode")},
         {"sd_mode_expert", _u8L_CONTEXT("Expert", "Settings Mode")},
+        {"sd_mode_simple", _u8L_CONTEXT("Simple", "Settings Mode")},
+        {"sd_mode_expert_plus", _u8L_CONTEXT("Expert Plus", "Settings Mode")},
         {"sd_mode_develop", _u8L_CONTEXT("Developer", "Settings Mode")},
         {"sd_wiki_f1", _u8L("Wiki (F1)")},
         {"sd_no_wiki", _u8L("No wiki page for this action")},

@@ -104,6 +104,7 @@
 #include "PartPlate.hpp"
 #include "Preferences.hpp"
 #include "Widgets/Button.hpp"
+#include "Widgets/SwitchButton.hpp"
 #include "Widgets/ProgressDialog.hpp"
 #include "Widgets/StaticBox.hpp"
 #include "BindDialog.hpp"
@@ -125,6 +126,7 @@
 #include "NetworkTestDialog.hpp"
 #include "SceneBenchmark.hpp"
 #include "ConfigWizard.hpp"
+#include "ConfigWizardTypes.hpp"
 #include "Widgets/WebView.hpp"
 #include "DailyTips.hpp"
 #include "FilamentMapDialog.hpp"
@@ -389,7 +391,7 @@ static wxIcon main_frame_icon(GUI_App::EAppMode app_mode)
     }
     return wxIcon(path, wxBITMAP_TYPE_ICO);
 #else // _WIN32
-    return wxIcon(Slic3r::var("OrcaSlicer_128px.png"), wxBITMAP_TYPE_PNG);
+    return wxIcon(Slic3r::var("UnoSlicer.png"), wxBITMAP_TYPE_PNG);
 #endif // _WIN32
 }
 
@@ -508,7 +510,7 @@ DPIFrame(NULL, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, BORDERLESS_FRAME_
     default:
     case GUI_App::EAppMode::Editor:
         m_taskbar_icon = std::make_unique<OrcaSlicerTaskBarIcon>(wxTBI_DOCK);
-        m_taskbar_icon->SetIcon(wxIcon(Slic3r::var("OrcaSlicer-mac_256px.ico"), wxBITMAP_TYPE_ICO), "OrcaSlicer");
+        m_taskbar_icon->SetIcon(wxIcon(Slic3r::var("UnoSlicer.png"), wxBITMAP_TYPE_PNG), SLIC3R_APP_FULL_NAME);
         break;
     case GUI_App::EAppMode::GCodeViewer:
         break;
@@ -1246,7 +1248,7 @@ void MainFrame::update_layout()
         }
 #endif
         m_tabpanel->InsertPage(prepare_pos, TAB_ID_PREPARE, m_plater, _L("Prepare"), "tab_3d_active");
-        m_tabpanel->InsertPage(prepare_pos + 1, TAB_ID_PREVIEW, m_plater, _L("Preview"), "tab_preview_active");
+        m_tabpanel->InsertPage(prepare_pos + 1, TAB_ID_PREVIEW, m_plater, _L("Slice preview"), "tab_preview_active");
         m_main_sizer->Add(m_tabpanel, 1, wxEXPAND | wxTOP, 0);
 
         m_tabpanel->Bind(wxCUSTOMEVT_NOTEBOOK_SEL_CHANGED, [this](wxCommandEvent& evt)
@@ -1603,11 +1605,28 @@ void MainFrame::init_tabpanel() {
     create_preset_tabs();
 
         //BBS add pages
-    m_monitor_page = new LazyPage<MonitorPanel>(m_tabpanel, TAB_ID_MONITOR, 20);
+    const auto add_printer_profiles = [](wxWindow* parent) {
+        auto* profiles = new Button(parent, _L("Manage printer profiles"));
+        profiles->Bind(wxEVT_BUTTON, [](wxCommandEvent&) {
+            wxGetApp().run_wizard(RunReason::RR_USER, StartPage::SP_PRINTERS);
+        });
+        parent->GetSizer()->Add(profiles, 0, wxALL, parent->FromDIP(8));
+        profiles->Show(wxGetApp().get_mode() != comBasic);
+        parent->Bind(wxEVT_SHOW, [parent, profiles](wxShowEvent& event) {
+            if (event.IsShown() && profiles->Show(wxGetApp().get_mode() != comBasic))
+                parent->Layout();
+            event.Skip();
+        });
+    };
+    m_monitor_page = new LazyPage<MonitorPanel>(m_tabpanel, TAB_ID_MONITOR, 20, [add_printer_profiles](wxWindow* parent) {
+        add_printer_profiles(parent);
+        return new MonitorPanel(parent);
+    });
     m_lazy_pages.push_back(m_monitor_page);
-    m_tabpanel->AddPage(TAB_ID_MONITOR, m_monitor_page, _L("Device"), "tab_monitor_active");
+    m_tabpanel->AddPage(TAB_ID_MONITOR, m_monitor_page, _L("Printers"), "tab_monitor_active");
 
-    m_printer_view_page = new LazyPage<PrinterWebView>(m_tabpanel, TAB_ID_MONITOR_WEB, 50, [this](wxWindow* parent) {
+    m_printer_view_page = new LazyPage<PrinterWebView>(m_tabpanel, TAB_ID_MONITOR_WEB, 50, [this, add_printer_profiles](wxWindow* parent) {
+        add_printer_profiles(parent);
         auto* view = new PrinterWebView(parent);
         if (!m_printer_url.empty())
             view->load_url(m_printer_url, m_printer_api_key);
@@ -1685,7 +1704,7 @@ void MainFrame::show_device(bool should_use_native) {
             }
             m_monitor_page->Show(false);
             m_tabpanel->InsertPage(m_tabpanel->PositionAfter({TAB_ID_PREVIEW}), TAB_ID_MONITOR, m_monitor_page,
-                                   _L("Device"), "tab_monitor_active");
+                                   _L("Printers"), "tab_monitor_active");
         }
 
         if (wxGetApp().is_enable_multi_machine()) {
@@ -1709,9 +1728,9 @@ void MainFrame::show_device(bool should_use_native) {
                 m_printer_view_page->Show(false);
                 // Immediately right of the native Device tab, not at the end of the tab bar.
                 m_tabpanel->InsertPage(m_tabpanel->PositionAfter({TAB_ID_MONITOR}), TAB_ID_MONITOR_WEB,
-                                       m_printer_view_page, _L("Device (Web)"), "tab_monitor_active");
+                                       m_printer_view_page, _L("Printers (Web)"), "tab_monitor_active");
             } else {
-                m_tabpanel->SetPageText(idx, _L("Device (Web)"));
+                m_tabpanel->SetPageText(idx, _L("Printers (Web)"));
             }
         }
 
@@ -1740,7 +1759,7 @@ void MainFrame::show_device(bool should_use_native) {
         // Insert monitor page
         m_monitor_page->Show(false);
         m_tabpanel->InsertPage(m_tabpanel->PositionAfter({TAB_ID_PREVIEW}), TAB_ID_MONITOR, m_monitor_page,
-                               _L("Device"), "tab_monitor_active");
+                               _L("Printers"), "tab_monitor_active");
 
         if (wxGetApp().is_enable_multi_machine()) {
             // TODO: change the bitmap
@@ -1777,7 +1796,7 @@ void MainFrame::show_device(bool should_use_native) {
         }
         m_printer_view_page->Show(false);
         m_tabpanel->InsertPage(m_tabpanel->PositionAfter({TAB_ID_PREVIEW}), TAB_ID_MONITOR, m_printer_view_page,
-                               _L("Device"), "tab_monitor_active");
+                               _L("Printers"), "tab_monitor_active");
     }
     fit_tab_labels(); // ORCA on printer change
     m_plugin_pages.relayout(); // re-sync plugin tabs against the native tabs just mutated above
@@ -2303,6 +2322,58 @@ bool MainFrame::get_remembered_print_select(PrintSelectType& out) const
     return false;
 }
 
+namespace {
+
+class SettingsModeControl final : public wxPanel
+{
+public:
+    explicit SettingsModeControl(wxWindow* parent)
+        : wxPanel(parent, wxID_ANY)
+    {
+        SetName("toolbar-settings-mode");
+        SetBackgroundColour(StateColor::darkModeColorFor(wxColour("#3B4446")));
+        m_cycle = new ScalableButton(this, wxID_ANY, "advanced");
+        m_cycle->SetToolTip(_L("Cycle settings visibility"));
+        m_switch = new ModeSwitchButton(this);
+        m_cycle->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+            m_switch->SelectAndNotify((m_switch->GetSelection() + 1) % ModeSwitchButton::selection_count);
+        });
+
+        auto* sizer = new wxBoxSizer(wxHORIZONTAL);
+        sizer->Add(m_cycle, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(4));
+        sizer->Add(m_switch, 0, wxALIGN_CENTER_VERTICAL);
+        SetSizer(sizer);
+        sync_mode();
+        Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent&) { sync_mode(); });
+    }
+
+    void rescale()
+    {
+        m_cycle->msw_rescale();
+        m_switch->Rescale();
+        InvalidateBestSize();
+        Layout();
+    }
+
+private:
+    void sync_mode()
+    {
+        const bool developer = wxGetApp().get_mode() == comDevelop;
+        const auto mode = developer ? comExpert : wxGetApp().get_saved_mode();
+        if (m_switch->GetSelection() != mode)
+            m_switch->SetSelection(mode);
+        if (m_switch->GetDevMode() != developer)
+            m_switch->SetDevMode(developer);
+        if (m_cycle->IsEnabled() == developer)
+            m_cycle->Enable(!developer);
+    }
+
+    ScalableButton* m_cycle;
+    ModeSwitchButton* m_switch;
+};
+
+} // namespace
+
 wxBoxSizer* MainFrame::create_side_tools()
 {
     enable_multi_machine = wxGetApp().is_enable_multi_machine();
@@ -2347,6 +2418,8 @@ wxBoxSizer* MainFrame::create_side_tools()
     sizer->Add(slice_panel);
     sizer->Add(FromDIP(15), 0, 0, 0, 0);
     sizer->Add(print_panel);
+    if (wxGetApp().is_editor())
+        sizer->Add(new SettingsModeControl(this), 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(9));
     sizer->Add(FromDIP(19), 0, 0, 0, 0);
 
     sizer->Layout();
@@ -2776,6 +2849,8 @@ void MainFrame::on_dpi_changed(const wxRect& suggested_rect)
     m_print_btn->Rescale();
     m_slice_option_btn->Rescale();
     m_print_option_btn->Rescale();
+    if (auto* mode = dynamic_cast<SettingsModeControl*>(FindWindowByName("toolbar-settings-mode", this)))
+        mode->rescale();
 
     // update Plater
     wxGetApp().plater()->msw_rescale();
@@ -3938,7 +4013,7 @@ void MainFrame::init_menubar_as_gcodeviewer()
             [](wxCommandEvent&) { start_new_slicer(); }, "", nullptr,
             []() {return true; }, this);
         fileMenu->AppendSeparator();
-        append_menu_item(fileMenu, wxID_EXIT, _L("&Quit"), wxString::Format(_L("Quit %s"), SLIC3R_APP_NAME),
+        append_menu_item(fileMenu, wxID_EXIT, _L("&Quit"), wxString::Format(_L("Quit %s"), SLIC3R_APP_FULL_NAME),
             [this](wxCommandEvent&) { Close(false); });
     }
 
@@ -4857,8 +4932,8 @@ std::string MainFrame::get_dir_name(const wxString &full_name) const
 // ----------------------------------------------------------------------------
 
 SettingsDialog::SettingsDialog(MainFrame* mainframe)
-:DPIDialog(NULL, wxID_ANY, wxString(SLIC3R_APP_NAME) + " - " + _L("Settings"), wxDefaultPosition, wxDefaultSize, wxDEFAULT_FRAME_STYLE, "settings_dialog")
-//: DPIDialog(mainframe, wxID_ANY, wxString(SLIC3R_APP_NAME) + " - " + _L("Settings"), wxDefaultPosition, wxDefaultSize,
+:DPIDialog(NULL, wxID_ANY, wxString(SLIC3R_APP_FULL_NAME) + " - " + _L("Settings"), wxDefaultPosition, wxDefaultSize, wxDEFAULT_FRAME_STYLE, "settings_dialog")
+//: DPIDialog(mainframe, wxID_ANY, wxString(SLIC3R_APP_FULL_NAME) + " - " + _L("Settings"), wxDefaultPosition, wxDefaultSize,
 //        wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER | wxMINIMIZE_BOX | wxMAXIMIZE_BOX, "settings_dialog"),
 {
     if (wxGetApp().is_gcode_viewer())
@@ -4882,7 +4957,7 @@ SettingsDialog::SettingsDialog(MainFrame* mainframe)
         SetIcon(wxIcon(szExeFileName, wxBITMAP_TYPE_ICO));
     }
 #else
-    SetIcon(wxIcon(var("OrcaSlicer_128px.png"), wxBITMAP_TYPE_PNG));
+    SetIcon(wxIcon(var("UnoSlicer.png"), wxBITMAP_TYPE_PNG));
 #endif // _WIN32
 
     //just hide the Frame on closing

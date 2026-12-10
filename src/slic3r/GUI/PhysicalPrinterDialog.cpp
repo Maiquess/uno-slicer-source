@@ -74,7 +74,9 @@ namespace GUI {
 //------------------------------------------
 
 PhysicalPrinterDialog::PhysicalPrinterDialog(wxWindow* parent) :
-    DPIDialog(parent, wxID_ANY, _L("Physical Printer"), wxDefaultPosition, wxSize(45 * wxGetApp().em_unit(), -1), wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER)
+    DPIDialog(parent, wxID_ANY, _L("Physical Printer"), wxDefaultPosition, wxSize(45 * wxGetApp().em_unit(), -1), wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER),
+    m_basic_mode(wxGetApp().get_mode() == comBasic &&
+        Preset::printer_technology(wxGetApp().preset_bundle->printers.get_edited_preset().config) == ptFFF)
 {
     SetFont(wxGetApp().normal_font());
     SetBackgroundColour(*wxWHITE);
@@ -86,58 +88,82 @@ PhysicalPrinterDialog::PhysicalPrinterDialog(wxWindow* parent) :
     std::string suffix = _u8L_CONTEXT(L_CONTEXT("Copy", "PresetName"), "PresetName");
     std::string   preset_name = sel_preset.is_default ? _u8L("Untitled") : sel_preset.is_system ? (boost::format(("%1% - %2%")) % sel_preset.name % suffix).str() : sel_preset.name;
 
-    auto input_sizer = new wxBoxSizer(wxVERTICAL);
+    auto *topSizer = new wxBoxSizer(wxVERTICAL);
+    m_config = &m_presets->get_edited_preset().config;
+    if (m_basic_mode) {
+        m_preset_name = preset_name;
+        m_basic_config = *m_config;
+        m_config = &m_basic_config;
+        check_host_key_valid();
+        if (m_config->opt_enum<PrintHostType>("host_type") != htOctoPrint) {
+            m_config->opt_string("print_host").clear();
+            m_config->opt_string("printhost_apikey").clear();
+        }
 
-    wxStaticText *label_top = new wxStaticText(this, wxID_ANY, from_u8((boost::format(_utf8(L("Save %s as"))) % into_u8(tab->title())).str()));
-    label_top->SetFont(::Label::Body_14);
-    label_top->SetForegroundColour(wxColour(38,46,48));
+        m_optgroup = new ConfigOptionsGroup(this, _L("Octo/Klipper"), m_config);
+        for (const char* key : { "print_host", "printhost_apikey" }) {
+            Option option = m_optgroup->get_option(key);
+            option.opt.width = Field::def_width_wider();
+            m_optgroup->append_single_option_line(option);
+        }
+        m_optgroup->activate();
+        m_optgroup->reload_config();
+    } else {
+        auto input_sizer = new wxBoxSizer(wxVERTICAL);
+        wxStaticText *label_top = new wxStaticText(this, wxID_ANY, from_u8((boost::format(_utf8(L("Save %s as"))) % into_u8(tab->title())).str()));
+        label_top->SetFont(::Label::Body_14);
+        label_top->SetForegroundColour(wxColour(38,46,48));
 
-    m_input_area = new RoundedRectangle(this, StateColor::darkModeColorFor(wxColour("#DBDBDB")), wxDefaultPosition, wxSize(-1,-1), 3, 1);
-    m_input_area->SetMinSize(wxSize(FromDIP(360), FromDIP(32)));
+        m_input_area = new RoundedRectangle(this, StateColor::darkModeColorFor(wxColour("#DBDBDB")), wxDefaultPosition, wxSize(-1,-1), 3, 1);
+        m_input_area->SetMinSize(wxSize(FromDIP(360), FromDIP(32)));
 
-    wxBoxSizer *input_sizer_h = new wxBoxSizer(wxHORIZONTAL);
-    wxBoxSizer *input_sizer_v  = new wxBoxSizer(wxVERTICAL);
+        wxBoxSizer *input_sizer_h = new wxBoxSizer(wxHORIZONTAL);
+        wxBoxSizer *input_sizer_v  = new wxBoxSizer(wxVERTICAL);
 
-    m_input_ctrl = new wxTextCtrl(m_input_area, -1, from_u8(preset_name), wxDefaultPosition, wxSize(wxSize(FromDIP(360), FromDIP(32)).x, -1), 0 | wxBORDER_NONE);
-    m_input_ctrl->SetBackgroundColour(wxColour(255, 255, 255));
-    m_input_ctrl->Bind(wxEVT_TEXT, [this](wxCommandEvent &) { update(); });
-
-
-    input_sizer_v->Add(m_input_ctrl, 0, wxALIGN_CENTER | wxLEFT | wxRIGHT, 12);
-    input_sizer_h->Add(input_sizer_v, 0, wxALIGN_CENTER, 0);
-
-    m_input_area->SetSizer(input_sizer_h);
-    m_input_area->Layout();
-
-    m_valid_label = new wxStaticText(this, wxID_ANY, "");
-    m_valid_label->SetForegroundColour(wxColor(255, 111, 0));
-
-    input_sizer->Add(label_top, 0, wxEXPAND | wxLEFT, BORDER_W);
-    input_sizer->Add(m_input_area, 0, wxEXPAND | wxTOP, BORDER_W);
-    input_sizer->Add(m_valid_label, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, BORDER_W);
+        m_input_ctrl = new wxTextCtrl(m_input_area, -1, from_u8(preset_name), wxDefaultPosition, wxSize(wxSize(FromDIP(360), FromDIP(32)).x, -1), 0 | wxBORDER_NONE);
+        m_input_ctrl->SetBackgroundColour(wxColour(255, 255, 255));
+        m_input_ctrl->Bind(wxEVT_TEXT, [this](wxCommandEvent &) { update(); });
 
 
-    m_config = &wxGetApp().preset_bundle->printers.get_edited_preset().config;
-    m_optgroup = new ConfigOptionsGroup(this, _L("Print Host upload"), m_config);
-    check_host_key_valid();
-    build_printhost_settings(m_optgroup);
+        input_sizer_v->Add(m_input_ctrl, 0, wxALIGN_CENTER | wxLEFT | wxRIGHT, 12);
+        input_sizer_h->Add(input_sizer_v, 0, wxALIGN_CENTER, 0);
+
+        m_input_area->SetSizer(input_sizer_h);
+        m_input_area->Layout();
+
+        m_valid_label = new wxStaticText(this, wxID_ANY, "");
+        m_valid_label->SetForegroundColour(wxColor(255, 111, 0));
+
+        input_sizer->Add(label_top, 0, wxEXPAND | wxLEFT, BORDER_W);
+        input_sizer->Add(m_input_area, 0, wxEXPAND | wxTOP, BORDER_W);
+        input_sizer->Add(m_valid_label, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, BORDER_W);
+
+
+        m_optgroup = new ConfigOptionsGroup(this, _L("Print Host upload"), m_config);
+        check_host_key_valid();
+        build_printhost_settings(m_optgroup);
+        topSizer->Add(input_sizer, 0, wxEXPAND | wxALL, BORDER_W);
+    }
 
     auto dlg_btns = new DialogButtons(this, {"OK"});
 
     btnOK = dlg_btns->GetOK();
     btnOK->Bind(wxEVT_BUTTON, &PhysicalPrinterDialog::OnOK, this);
 
-    wxBoxSizer* topSizer = new wxBoxSizer(wxVERTICAL);
-
-    // topSizer->Add(label_top           , 0, wxEXPAND | wxLEFT | wxTOP | wxRIGHT, BORDER_W);
-    topSizer->Add(input_sizer         , 0, wxEXPAND | wxALL, BORDER_W);
+    if (m_basic_mode) {
+        auto *host_input = static_cast<TextCtrl*>(m_optgroup->get_field("print_host"))->text_ctrl();
+        btnOK->Enable(!host_input->GetValue().Strip(wxString::both).empty());
+        host_input->Bind(wxEVT_TEXT, [this, host_input](wxCommandEvent& event) {
+            btnOK->Enable(!host_input->GetValue().Strip(wxString::both).empty());
+            event.Skip();
+        });
+    }
     topSizer->Add(m_optgroup->sizer   , 1, wxEXPAND | wxLEFT | wxTOP | wxRIGHT, BORDER_W);
     topSizer->Add(dlg_btns, 0, wxEXPAND);
 
     Bind(wxEVT_CLOSE_WINDOW, [this](auto& e) {this->EndModal(wxID_NO);});
 
-    SetSizer(topSizer);
-    topSizer->SetSizeHints(this);
+    SetSizerAndFit(topSizer);
     this->CenterOnParent();
     wxGetApp().UpdateDlgDarkUI(this);
 }
@@ -439,7 +465,7 @@ void PhysicalPrinterDialog::build_printhost_settings(ConfigOptionsGroup* m_optgr
 
         line.widget = [ca_file_hint](wxWindow* parent) {
             std::string info = _u8L("HTTPS CA File") + ":\n\t" +
-                (boost::format(_u8L("On this system, %s uses HTTPS certificates from the system Certificate Store or Keychain.")) % SLIC3R_APP_NAME).str() +
+                (boost::format(_u8L("On this system, %s uses HTTPS certificates from the system Certificate Store or Keychain.")) % SLIC3R_APP_FULL_NAME).str() +
                 "\n\t" + _u8L("To use a custom CA file, please import your CA file into Certificate Store / Keychain.");
 
             //auto txt = new wxStaticText(parent, wxID_ANY, from_u8((boost::format("%1%\n\n\t%2%") % info % ca_file_hint).str()));
@@ -807,17 +833,19 @@ void PhysicalPrinterDialog::on_dpi_changed(const wxRect& suggested_rect)
 {
     const int& em = em_unit();
 
-    m_printhost_browse_btn->Rescale();
-    m_printhost_test_btn->Rescale();
-    m_printhost_generate_creds_btn->Rescale();
-    m_printhost_logout_btn->Rescale();
+    if (!m_basic_mode) {
+        m_printhost_browse_btn->Rescale();
+        m_printhost_test_btn->Rescale();
+        m_printhost_generate_creds_btn->Rescale();
+        m_printhost_logout_btn->Rescale();
+    }
     if (m_printhost_cafile_browse_btn)
         m_printhost_cafile_browse_btn->Rescale();
 
     m_optgroup->msw_rescale();
 
-    const wxSize& size = wxSize(45 * em, 35 * em);
-    SetMinSize(size);
+    if (!m_basic_mode)
+        SetMinSize(wxSize(45 * em, 35 * em));
 
     Fit();
     Refresh();
@@ -835,6 +863,15 @@ void PhysicalPrinterDialog::check_host_key_valid()
 
 void PhysicalPrinterDialog::OnOK(wxEvent& event)
 {
+    if (m_basic_mode) {
+        auto &config = m_presets->get_edited_preset().config;
+        const auto host = into_u8(static_cast<TextCtrl*>(m_optgroup->get_field("print_host"))->text_ctrl()->GetValue().Strip(wxString::both));
+        if (host.empty())
+            return;
+        config.set_key_value("host_type", new ConfigOptionEnum<PrintHostType>(htOctoPrint));
+        config.set_key_value("print_host", new ConfigOptionString(host));
+        config.set_key_value("printhost_apikey", new ConfigOptionString(m_config->opt_string("printhost_apikey")));
+    }
     wxGetApp().get_tab(Preset::TYPE_PRINTER)->save_preset("", false, false, true, m_preset_name);
     event.Skip();
 }

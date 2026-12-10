@@ -17,7 +17,9 @@
 #include "OptionsGroup.hpp"
 #include "Tab.hpp"
 #include "wxExtensions.hpp"
+#include "libslic3r/Layer.hpp"
 #include "libslic3r/Model.hpp"
+#include "libslic3r/Print.hpp"
 #include "GLCanvas3D.hpp"
 #include "Selection.hpp"
 #include "PartPlate.hpp"
@@ -44,6 +46,7 @@
 #include "slic3r/GUI/GUI.hpp"
 #include <memory>
 #include <iterator>
+#include <limits>
 #include "slic3r/GUI/GLToolbar.hpp"
 #include <optional>
 #include <cstdlib>
@@ -72,7 +75,12 @@
 #include <boost/algorithm/string/split.hpp>
 #include <boost/log/trivial.hpp>
 #include <wx/arrstr.h>
+#include <wx/button.h>
 #include <wx/dc.h>
+#include <wx/dcbuffer.h>
+#include <wx/brush.h>
+#include <wx/pen.h>
+#include <wx/dialog.h>
 #include <wx/gdicmn.h>
 #include <wx/colour.h>
 #include <wx/dataview.h>
@@ -83,11 +91,17 @@
 #include <wx/dnd.h>
 #include <wx/busycursor.h>
 #include <wx/msgdlg.h>
+#include <wx/textdlg.h>
 #include <wx/accel.h>
 #include <wx/app.h>
 #include <wx/progdlg.h>
 #include <wx/listbook.h>
+#include <wx/menu.h>
 #include <wx/numformatter.h>
+#include <wx/panel.h>
+#include <wx/sizer.h>
+#include <wx/stattext.h>
+#include <wx/textctrl.h>
 #include <wx/string.h>
 #include <wx/setup.h>
 #include <wx/settings.h>
@@ -3425,6 +3439,497 @@ void ObjectList::merge(bool to_multipart_object)
 #endif
 }*/
 
+static double get_min_layer_height(int extruder_idx);
+
+static void show_sliced_height_region(wxWindow *parent, const ModelObject &object, const t_layer_height_range &range)
+{
+    auto *plater = wxGetApp().plater();
+    const Print &print = plater->fff_print();
+    if (plater->is_background_process_slicing() || !print.finished()) {
+        wxMessageBox(_L("Slice the current plate to see the settings applied to this height region."),
+                     _L("Applied height region settings"), wxOK | wxICON_INFORMATION, parent);
+        return;
+    }
+
+    struct SlicedRegion {
+        const PrintRegionConfig *config;
+        std::set<double> heights;
+    };
+    std::map<std::pair<size_t, int>, SlicedRegion> regions;
+    for (const PrintObject *print_object : print.objects()) {
+        if (print_object->model_object()->id() != object.id())
+            continue;
+        for (const Layer *layer : print_object->layers()) {
+            if (layer->slice_z < range.first || layer->slice_z >= range.second)
+                continue;
+            for (const LayerRegion *region : layer->regions()) {
+                if (region->slices.empty())
+                    continue;
+                const PrintRegion &source = region->region();
+                const auto key = std::make_pair(print_object->id().id, source.print_object_region_id());
+                auto &applied = regions.try_emplace(key,
+                                                    SlicedRegion{&source.config(), {}}).first->second;
+                applied.heights.insert(layer->height);
+            }
+        }
+    }
+
+    if (regions.empty()) {
+        wxMessageBox(_L("No printed layers were found in this height region on the current plate."),
+                     _L("Applied height region settings"), wxOK | wxICON_INFORMATION, parent);
+        return;
+    }
+
+    t_config_option_keys keys = {"wall_loops", "sparse_infill_density", "sparse_infill_pattern",
+        "outer_wall_speed", "inner_wall_speed", "outer_wall_line_width", "inner_wall_line_width"};
+    const auto overrides = object.layer_config_ranges.find(range);
+    if (overrides != object.layer_config_ranges.end()) {
+        for (const std::string &key : overrides->second.get().keys())
+            if (key != "layer_height" && std::find(keys.begin(), keys.end(), key) == keys.end())
+                keys.push_back(key);
+    }
+
+    wxString text;
+    int region_number = 0;
+    for (const auto &region : regions) {
+        const auto &detail = region.second;
+        if (!text.empty())
+            text += "\n";
+        text += format_wxstr(_L("Slice region %1%"), ++region_number) + "\n";
+        wxString heights;
+        for (double height : detail.heights) {
+            if (!heights.empty())
+                heights += ", ";
+            heights += wxNumberFormatter::ToString(height, 3);
+        }
+        text += format_wxstr(_L("Layer heights: %1% mm"), heights) + "\n";
+        for (const std::string &key : keys) {
+            const auto *value = detail.config->option(key);
+            const auto *definition = print_config_def.get(key);
+            if (value == nullptr || definition == nullptr)
+                continue;
+            const std::string raw_value = value->serialize();
+            wxString display = from_u8(raw_value);
+            const auto match = std::find(definition->enum_values.begin(), definition->enum_values.end(), raw_value);
+            const size_t index = size_t(match - definition->enum_values.begin());
+            if (index < definition->enum_labels.size())
+                display = _L(definition->enum_labels[index]);
+            const std::string &label = definition->full_label.empty() ? definition->label : definition->full_label;
+            text += format_wxstr(_L("%1%: %2%"), _L(label), display) + "\n";
+        }
+    }
+
+    wxDialog dialog(parent, wxID_ANY, _L("Applied height region settings"));
+    auto *layout = new wxBoxSizer(wxVERTICAL);
+    auto *report = new wxTextCtrl(&dialog, wxID_ANY, text, wxDefaultPosition, dialog.FromDIP(wxSize(440, 230)),
+                                  wxTE_MULTILINE | wxTE_READONLY);
+    layout->Add(report, 1, wxEXPAND | wxALL, 12);
+    layout->Add(dialog.CreateSeparatedButtonSizer(wxOK), 0, wxEXPAND | wxALL, 12);
+    dialog.SetSizerAndFit(layout);
+    dialog.CentreOnParent();
+    dialog.ShowModal();
+}
+
+void ObjectList::split_process_at_height(wxWindow *canvas)
+{
+    const int obj_idx = scene_selection().get_object_idx();
+    if (obj_idx < 0 || !m_objects_model->GetItemById(obj_idx))
+        return;
+    ModelObject *model_object = object(obj_idx);
+    if (model_object->instances.empty())
+        return;
+    const double top = model_object->raw_bounding_box().size().z();
+    if (top <= EPSILON)
+        return;
+
+    auto &ranges = model_object->layer_config_ranges;
+    auto *scene = wxGetApp().plater()->get_view3D_canvas3D();
+    const double base_z = scene->get_selection().get_bounding_box().min.z();
+    auto covered = ranges.end();
+    t_layer_height_range bounds, selection;
+    double minimum = 0.;
+    const auto minimum_for = [](const DynamicPrintConfig *config) {
+        const auto *extruder = config ? config->option<ConfigOptionInt>("extruder") : nullptr;
+        const auto *height = config ? config->option<ConfigOptionFloat>("layer_height") : nullptr;
+        return std::max({2. * EPSILON, get_min_layer_height(extruder ? extruder->value : 0), height ? height->value : 0.});
+    };
+
+    wxDialog dialog(canvas, wxID_ANY, _L("Split process by height"));
+    auto *layout = new wxBoxSizer(wxVERTICAL);
+    auto *profile = new wxPanel(&dialog);
+    profile->SetMinSize(dialog.FromDIP(wxSize(106, 250)));
+    profile->SetBackgroundStyle(wxBG_STYLE_PAINT);
+    layout->Add(profile, 1, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, dialog.FromDIP(8));
+
+    auto *fields = new wxFlexGridSizer(2, dialog.FromDIP(4), dialog.FromDIP(5));
+    fields->AddGrowableCol(1);
+    auto *lower = new wxTextCtrl(&dialog, wxID_ANY, wxEmptyString, wxDefaultPosition, dialog.FromDIP(wxSize(72, -1)));
+    auto *upper = new wxTextCtrl(&dialog, wxID_ANY, wxEmptyString, wxDefaultPosition, dialog.FromDIP(wxSize(72, -1)));
+    fields->Add(new wxStaticText(&dialog, wxID_ANY, _L("Minimum height (mm)")), 0, wxALIGN_CENTER_VERTICAL);
+    fields->Add(lower, 1, wxEXPAND);
+    fields->Add(new wxStaticText(&dialog, wxID_ANY, _L("Maximum height (mm)")), 0, wxALIGN_CENTER_VERTICAL);
+    fields->Add(upper, 1, wxEXPAND);
+    layout->Add(fields, 0, wxEXPAND | wxALL, dialog.FromDIP(8));
+
+    constexpr wxWindowID merge_id = wxID_HIGHEST + 1;
+    constexpr wxWindowID reset_id = wxID_HIGHEST + 2;
+    constexpr wxWindowID copy_id = wxID_HIGHEST + 3;
+    constexpr wxWindowID delete_id = wxID_HIGHEST + 4;
+    constexpr wxWindowID report_id = wxID_HIGHEST + 5;
+    auto *new_region = new wxButton(&dialog, wxID_ANY, _L("New height region"));
+    auto *actions = new wxButton(&dialog, wxID_ANY, _L("Height region actions"));
+    auto *buttons = new wxBoxSizer(wxHORIZONTAL);
+    buttons->Add(new_region, 1, wxRIGHT, dialog.FromDIP(4));
+    buttons->Add(actions, 1);
+    layout->Add(buttons, 0, wxEXPAND | wxLEFT | wxRIGHT, dialog.FromDIP(8));
+    layout->Add(dialog.CreateSeparatedButtonSizer(wxOK | wxCANCEL), 0, wxEXPAND | wxALL, dialog.FromDIP(8));
+    auto *apply = dialog.FindWindow(wxID_OK);
+
+    const auto valid = [&](const t_layer_height_range &candidate, const t_layer_height_range &limits) {
+        return candidate.first >= limits.first && candidate.second <= limits.second &&
+            candidate.second - candidate.first + EPSILON >= minimum && candidate.second > candidate.first;
+    };
+    const auto preview = [&] {
+        scene->handle_layers_data_focus_event({base_z + selection.first, base_z + selection.second}, etLayerHeight);
+        canvas->Refresh(false);
+        profile->Refresh();
+    };
+    const auto sync = [&] {
+        lower->ChangeValue(wxNumberFormatter::ToString(selection.first, 6));
+        upper->ChangeValue(wxNumberFormatter::ToString(selection.second, 6));
+        apply->Enable(valid(selection, bounds));
+        actions->Enable(covered != ranges.end());
+        preview();
+    };
+    const auto select = [&](t_layer_config_ranges::iterator region) {
+        covered = region;
+        selection = region->first;
+        const auto next = std::next(region);
+        bounds = {region == ranges.begin() ? 0. : std::prev(region)->first.second,
+                  next == ranges.end() ? top : std::min(top, next->first.first)};
+        minimum = minimum_for(&region->second.get());
+        sync();
+    };
+    const auto create_draft = [&](double center) {
+        const double min_size = minimum_for(nullptr);
+        double best_distance = std::numeric_limits<double>::infinity();
+        t_layer_height_range gap{}, draft{};
+        double start = 0.;
+        const auto consider = [&](double end) {
+            end = std::min(end, top);
+            if (end - start < min_size)
+                return;
+            const double width = std::clamp(top / 3., min_size, end - start);
+            const double bottom = std::clamp(center - width / 2., start, std::max(start, end - width));
+            const double distance = std::abs(bottom + width / 2. - center);
+            if (distance < best_distance) {
+                gap = {start, end};
+                draft = {bottom, std::min(end, bottom + width)};
+                best_distance = distance;
+            }
+        };
+        for (const auto &region : ranges) {
+            consider(region.first.first);
+            start = std::max(start, region.first.second);
+        }
+        consider(top);
+        if (!std::isfinite(best_distance))
+            return false;
+        covered = ranges.end();
+        bounds = gap;
+        selection = draft;
+        minimum = min_size;
+        sync();
+        return true;
+    };
+
+    new_region->Bind(wxEVT_BUTTON, [&](wxCommandEvent &) {
+        if (!create_draft(top / 2.))
+            wxMessageBox(_L("There is no room for another height region."), dialog.GetTitle(), wxOK | wxICON_INFORMATION, &dialog);
+    });
+    actions->Bind(wxEVT_BUTTON, [&](wxCommandEvent &) {
+        wxMenu menu;
+        menu.Append(merge_id, _L("Merge with next height region"));
+        menu.Append(reset_id, _L("Reset height region"));
+        menu.Append(copy_id, _L("Copy height region settings"));
+        menu.Append(delete_id, _L("Delete height region"));
+        menu.Append(report_id, _L("Applied height region settings"));
+        const auto next = std::next(covered);
+        menu.Enable(merge_id, next != ranges.end() && std::abs(next->first.first - covered->first.second) <= EPSILON);
+        menu.Enable(copy_id, ranges.size() > 1);
+        const int action = actions->GetPopupMenuSelectionFromUser(menu);
+        if (action != wxID_NONE)
+            dialog.EndModal(action);
+    });
+
+    const auto field_changed = [&](wxCommandEvent &) {
+        t_layer_height_range candidate;
+        if (wxNumberFormatter::FromString(lower->GetValue(), &candidate.first) &&
+            wxNumberFormatter::FromString(upper->GetValue(), &candidate.second) &&
+            std::isfinite(candidate.first) && std::isfinite(candidate.second)) {
+            auto candidate_bounds = bounds;
+            if (covered == ranges.end()) {
+                const auto next = ranges.lower_bound({candidate.first, candidate.first});
+                candidate_bounds = {next == ranges.begin() ? 0. : std::prev(next)->first.second,
+                                    next == ranges.end() ? top : std::min(top, next->first.first)};
+            }
+            // Keep the exact bounds when a displayed value was rounded for editing.
+            if (std::abs(candidate.first - candidate_bounds.first) < EPSILON)
+                candidate.first = candidate_bounds.first;
+            if (std::abs(candidate.second - candidate_bounds.second) < EPSILON)
+                candidate.second = candidate_bounds.second;
+            if (valid(candidate, candidate_bounds)) {
+                bounds = candidate_bounds;
+                selection = candidate;
+                apply->Enable(true);
+                preview();
+                return;
+            }
+        }
+        apply->Enable(false);
+    };
+    lower->Bind(wxEVT_TEXT, field_changed);
+    upper->Bind(wxEVT_TEXT, field_changed);
+
+    const int margin = dialog.FromDIP(12);
+    const auto y_at = [&](double z) {
+        const int height = std::max(1, profile->GetClientSize().y - 2 * margin);
+        return margin + int(std::lround((1. - std::clamp(z / top, 0., 1.)) * height));
+    };
+    const auto z_at = [&](int y) {
+        const int height = std::max(1, profile->GetClientSize().y - 2 * margin);
+        return top * (1. - double(y - margin) / height);
+    };
+
+    profile->Bind(wxEVT_PAINT, [&](wxPaintEvent &) {
+        wxAutoBufferedPaintDC dc(profile);
+        dc.SetBackground(wxBrush(profile->GetBackgroundColour()));
+        dc.Clear();
+        const int center = profile->GetClientSize().x / 2;
+        const int track = dialog.FromDIP(12);
+        const int radius = dialog.FromDIP(5);
+        dc.SetPen(*wxTRANSPARENT_PEN);
+        dc.SetBrush(wxBrush(wxColour(198, 204, 211)));
+        dc.DrawRoundedRectangle(center - track / 2, y_at(top), track, y_at(0.) - y_at(top), track / 2);
+        dc.SetBrush(wxBrush(wxColour(103, 111, 125)));
+        for (auto region = ranges.begin(); region != ranges.end(); ++region)
+            if (region != covered)
+                dc.DrawRectangle(center - track / 2, y_at(region->first.second), track,
+                                 std::max(1, y_at(region->first.first) - y_at(region->first.second)));
+        const int y_top = y_at(selection.second);
+        const int y_bottom = y_at(selection.first);
+        dc.SetBrush(wxBrush(wxColour(33, 99, 157)));
+        dc.DrawRectangle(center - track / 2, y_top, track, std::max(1, y_bottom - y_top));
+        dc.SetPen(wxPen(*wxWHITE, dialog.FromDIP(1)));
+        dc.DrawCircle(center, y_top, radius);
+        dc.DrawCircle(center, y_bottom, radius);
+        dc.SetPen(wxPen(wxColour(203, 52, 52), dialog.FromDIP(2)));
+        dc.DrawLine(center - track, y_at(0.) + radius + 2, center + track, y_at(0.) + radius + 2);
+    });
+
+    enum class Drag { None, Lower, Upper, Range };
+    Drag drag = Drag::None;
+    t_layer_height_range drag_start{};
+    double drag_z = 0.;
+    profile->Bind(wxEVT_LEFT_DOWN, [&](wxMouseEvent &event) {
+        const int y = event.GetY();
+        const double z = z_at(y);
+        const int low_distance = std::abs(y - y_at(selection.first));
+        const int high_distance = std::abs(y - y_at(selection.second));
+        const int hit_radius = dialog.FromDIP(7);
+        if (std::min(low_distance, high_distance) <= hit_radius)
+            drag = low_distance <= high_distance ? Drag::Lower : Drag::Upper;
+        else if (z > selection.first && z < selection.second)
+            drag = Drag::Range;
+        else {
+            const auto region = std::find_if(ranges.begin(), ranges.end(), [z](const auto &entry) {
+                return z >= entry.first.first && z < entry.first.second;
+            });
+            if (region != ranges.end())
+                select(region);
+            else
+                create_draft(z);
+            return;
+        }
+        if (!valid(selection, bounds)) {
+            drag = Drag::None;
+            return;
+        }
+        drag_start = selection;
+        drag_z = z;
+        profile->CaptureMouse();
+    });
+    profile->Bind(wxEVT_MOTION, [&](wxMouseEvent &event) {
+        if (drag == Drag::None)
+            return;
+        const double delta = z_at(event.GetY()) - drag_z;
+        switch (drag) {
+        case Drag::Lower:
+            selection.first = std::clamp(drag_start.first + delta, bounds.first,
+                                         std::max(bounds.first, drag_start.second - minimum));
+            break;
+        case Drag::Upper:
+            selection.second = std::clamp(drag_start.second + delta,
+                                          std::min(bounds.second, drag_start.first + minimum), bounds.second);
+            break;
+        case Drag::Range: {
+            const double shift = std::clamp(delta, bounds.first - drag_start.first, bounds.second - drag_start.second);
+            selection = {std::max(bounds.first, drag_start.first + shift), std::min(bounds.second, drag_start.second + shift)};
+            break;
+        }
+        case Drag::None: break;
+        }
+        sync();
+    });
+    profile->Bind(wxEVT_LEFT_UP, [&](wxMouseEvent &) {
+        drag = Drag::None;
+        if (profile->HasCapture())
+            profile->ReleaseMouse();
+    });
+    profile->Bind(wxEVT_MOUSE_CAPTURE_LOST, [&](wxMouseCaptureLostEvent &) { drag = Drag::None; });
+
+    if (!create_draft(top / 2.)) {
+        if (ranges.empty()) {
+            wxMessageBox(_L("There is no room for another height region."), dialog.GetTitle(), wxOK | wxICON_INFORMATION, canvas);
+            return;
+        }
+        select(ranges.begin());
+    }
+    dialog.SetSizerAndFit(layout);
+    const wxRect viewport = canvas->GetScreenRect();
+    dialog.Move(viewport.x + dialog.FromDIP(8), viewport.y + std::max(0, (viewport.height - dialog.GetSize().y) / 2));
+    const int action = dialog.ShowModal();
+    scene->handle_sidebar_focus_event({}, false);
+    canvas->Refresh(false);
+    if (profile->HasCapture())
+        profile->ReleaseMouse();
+    if (action == wxID_CANCEL)
+        return;
+    const auto after = covered == ranges.end() ? ranges.end() : std::next(covered);
+
+    if (action == report_id) {
+        show_sliced_height_region(this, *model_object, covered->first);
+        return;
+    }
+
+    t_layer_height_range selected;
+    if (action == copy_id) {
+        if (covered == ranges.end())
+            return;
+        std::vector<t_layer_config_ranges::iterator> destinations;
+        wxArrayString labels;
+        for (auto range = ranges.begin(); range != ranges.end(); ++range) {
+            if (range == covered)
+                continue;
+            destinations.push_back(range);
+            labels.Add(format_wxstr(_L("%1% to %2% mm"), wxNumberFormatter::ToString(range->first.first, 3),
+                                  wxNumberFormatter::ToString(range->first.second, 3)));
+        }
+        if (destinations.empty())
+            return;
+        SingleChoiceDialog choice(_L("Choose the height region that will receive these settings."),
+                                  _L("Copy height region settings"), labels, 0, this);
+        if (choice.ShowModal() != wxID_OK)
+            return;
+        const int destination = choice.GetSingleChoiceIndex();
+        if (destination < 0 || size_t(destination) >= destinations.size())
+            return;
+        const auto target = destinations[size_t(destination)];
+        const auto &config = covered->second.get();
+        if (target->second.get() == config)
+            return;
+        const auto *extruder = config.option<ConfigOptionInt>("extruder");
+        const auto *height_override = config.option<ConfigOptionFloat>("layer_height");
+        const double min_height = get_min_layer_height(extruder ? extruder->value : 0);
+        if (std::max(min_height, height_override ? height_override->value : 0.) > target->first.second - target->first.first + EPSILON) {
+            wxMessageBox(_L("The selected settings require a taller height region."), _L("Copy height region settings"),
+                         wxOK | wxICON_INFORMATION, this);
+            return;
+        }
+        take_snapshot(_u8L("Copy height region settings"));
+        target->second.assign_config(config);
+        selected = target->first;
+    } else if (action == delete_id) {
+        if (covered == ranges.end())
+            return;
+        take_snapshot(_u8L("Delete height region"));
+        ranges.erase(covered);
+    } else if (action == reset_id) {
+        if (covered == ranges.end())
+            return;
+        take_snapshot(_u8L("Reset height region"));
+        DynamicPrintConfig inherited;
+        inherited.set_key_value("extruder", new ConfigOptionInt(0));
+        covered->second.assign_config(std::move(inherited));
+        selected = covered->first;
+    } else if (action == merge_id) {
+        if (covered == ranges.end() || after == ranges.end() ||
+            std::abs(covered->first.second - after->first.first) > EPSILON) {
+            wxMessageBox(_L("Choose a height region that touches the next region."),
+                         _L("Merge with next height region"), wxOK | wxICON_INFORMATION, this);
+            return;
+        }
+        auto keep = covered;
+        if (covered->second.get() != after->second.get()) {
+            wxMessageDialog choice(this, _L("Choose which settings to keep for the merged height region."),
+                                   _L("Merge with next height region"), wxYES_NO | wxCANCEL | wxCANCEL_DEFAULT);
+            choice.SetYesNoLabels(_L("Keep lower region"), _L("Keep upper region"));
+            const int answer = choice.ShowModal();
+            if (answer == wxID_CANCEL)
+                return;
+            if (answer == wxID_NO)
+                keep = after;
+        }
+        take_snapshot(_u8L("Merge with next height region"));
+        selected = {covered->first.first, after->first.second};
+        const auto discard = keep == covered ? after : covered;
+        auto combined = ranges.extract(keep);
+        ranges.erase(discard);
+        combined.key() = selected;
+        ranges.insert(std::move(combined));
+    } else if (action == wxID_OK && apply->IsEnabled() && valid(selection, bounds)) {
+        selected = selection;
+        if (covered == ranges.end()) {
+            take_snapshot(_u8L("New height region"));
+            ranges[selected].set_key_value("extruder", new ConfigOptionInt(0));
+        } else if (selected == covered->first) {
+            const auto item = m_objects_model->GetItemByLayerRange(obj_idx, selected);
+            if (item) {
+                select_item(item);
+#ifndef __WXOSX__
+                selection_changed();
+#endif
+            }
+            return;
+        } else {
+            take_snapshot(_u8L("Edit height region"));
+            auto region = ranges.extract(covered);
+            region.key() = selected;
+            ranges.insert(std::move(region));
+        }
+    } else {
+        return;
+    }
+
+    refresh_process_height_ranges(obj_idx, selected);
+}
+
+void ObjectList::refresh_process_height_ranges(int obj_idx, const t_layer_height_range &selected)
+{
+    const auto object_item = m_objects_model->GetItemById(obj_idx);
+    const bool previous_event_state = std::exchange(m_prevent_list_events, true);
+    if (const auto root = m_objects_model->GetLayerRootItem(object_item))
+        m_objects_model->Delete(root);
+    add_layer_root_item(object_item);
+    m_prevent_list_events = previous_event_state;
+    changed_object(obj_idx);
+    const auto region_item = m_objects_model->GetItemByLayerRange(obj_idx, selected);
+    select_item(region_item ? region_item : object_item);
+#ifndef __WXOSX__
+    selection_changed();
+#endif
+}
+
 void ObjectList::layers_editing()
 {
     // Height ranges give each range its own layer height, varying the mixed sub-layer heights just
@@ -4061,7 +4566,7 @@ wxDataViewItem ObjectList::add_settings_item(wxDataViewItem parent_item, const D
     }
 
     SettingsFactory::Bundle cat_options = SettingsFactory::get_bundle(config, is_object_settings, is_layer_settings);
-    if (is_layer_settings) {
+    if (is_layer_settings && config->has("layer_height")) {
         auto tab_object = dynamic_cast<TabPrintModel*>(wxGetApp().get_model_tab());
         auto object_cfg = tab_object->get_config();
         if (config->opt_float("layer_height") == object_cfg->opt_float("layer_height")) {
@@ -4909,7 +5414,7 @@ bool ObjectList::edit_layer_range(const t_layer_height_range& range, coordf_t la
         return false;
 
     ModelConfig* config = &object(obj_idx)->layer_config_ranges[range];
-    if (fabs(layer_height - config->opt_float("layer_height")) < EPSILON)
+    if (config->has("layer_height") && std::abs(layer_height - config->opt_float("layer_height")) < EPSILON)
         return false;
 
     const int extruder_idx = config->opt_int("extruder");
@@ -4933,18 +5438,23 @@ bool ObjectList::edit_layer_range(const t_layer_height_range& range, const t_lay
     const int obj_idx = m_selected_object_id;
     if (obj_idx < 0) return false;
 
+    auto& ranges = object(obj_idx)->layer_config_ranges;
+    const auto current = ranges.find(range);
+    if (current == ranges.end() || !std::isfinite(new_range.first) || !std::isfinite(new_range.second) ||
+        new_range.first < 0. || new_range.second <= new_range.first ||
+        std::any_of(ranges.begin(), ranges.end(), [&](const auto &other) {
+            return other.first != range && other.first.first < new_range.second && new_range.first < other.first.second;
+        }))
+        return false;
+
     // BBS: remove snapeshot name "Edit Height Range"
     take_snapshot("");
 
     const ItemType sel_type = m_objects_model->GetItemType(GetSelection());
 
-    auto& ranges = object(obj_idx)->layer_config_ranges;
-
-    {
-        ModelConfig config = std::move(ranges[range]);
-        ranges.erase(range);
-        ranges[new_range] = std::move(config);
-    }
+    auto region = ranges.extract(current);
+    region.key() = new_range;
+    ranges.insert(std::move(region));
 
     changed_object(obj_idx);
 

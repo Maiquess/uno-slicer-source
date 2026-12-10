@@ -35,7 +35,6 @@
 #include "Widgets/Button.hpp"
 #include "Lazy.hpp"
 
-class ModeSwitchButton;
 class SwitchButton;
 class StaticBox;
 
@@ -88,8 +87,6 @@ class ParamsPanel : public wxPanel
         SwitchButton* m_mode_region { nullptr };
         ScalableButton *m_tips_arrow{nullptr};
         bool m_tips_arror_blink{false};
-        ScalableButton* m_mode_icon { nullptr }; // ORCA
-        ModeSwitchButton* m_mode_view { nullptr };
         //wxBitmapButton* m_search_button { nullptr };
         wxStaticLine* m_staticline_print { nullptr };
         //wxBoxSizer* m_print_sizer { nullptr };

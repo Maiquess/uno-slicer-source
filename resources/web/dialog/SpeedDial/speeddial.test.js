@@ -4,7 +4,7 @@ const assert = require("assert");
 const fs = require("fs");
 const vm = require("vm");
 
-const ctx = {};
+const ctx = { Date: class extends Date {} };
 ctx.window = ctx;
 vm.createContext(ctx);
 vm.runInContext(fs.readFileSync(__dirname + "/../../js/fuzzy-search.js", "utf8"), ctx);
@@ -522,12 +522,18 @@ assert.equal(ctx.needsModeSwitch({ mode: "expert" }, "simple"), true, "Expert is
 assert.equal(ctx.needsModeSwitch({ mode: "expert" }, "advanced"), true, "Expert is gated in Advanced mode");
 assert.equal(ctx.needsModeSwitch({ mode: "develop" }, "expert"), true, "Developer is gated in Expert mode");
 assert.equal(ctx.needsModeSwitch({ mode: "simple" }, "simple"), false, "a Simple setting is not gated");
+assert.equal(ctx.needsModeSwitch({ mode: "simple" }, "basic"), true, "Simple is gated in Basic mode");
+assert.equal(ctx.needsModeSwitch({ mode: "basic" }, "basic"), false, "Basic settings are visible");
+assert.equal(ctx.needsModeSwitch({ mode: "expert_plus" }, "expert"), true, "Expert Plus is gated in Expert mode");
+assert.equal(ctx.needsModeSwitch({ mode: "expert_plus" }, "expert_plus"), false, "Expert Plus settings are visible");
+assert.equal(ctx.needsModeSwitch({ mode: "develop" }, "expert_plus"), true, "Developer is gated in Expert Plus mode");
+assert.equal(ctx.needsModeSwitch({ mode: "basic" }, "expert_plus"), false, "Expert Plus includes Basic settings");
 assert.equal(ctx.needsModeSwitch({ mode: "advanced" }, "advanced"), false, "an Advanced setting is not gated in Advanced mode");
 assert.equal(ctx.needsModeSwitch({ mode: "develop" }, "develop"), false, "a Developer setting is not gated in Developer mode");
 assert.equal(ctx.needsModeSwitch({}, "simple"), false, "a command with no mode is never gated");
 
-// MODE_RANK must match the C++ ConfigOptionMode order (comSimple < comAdvanced < comExpert < comDevelop).
-assert.deepEqual(ctx.MODE_RANK, { simple: 0, advanced: 1, expert: 2, develop: 3 },
+// MODE_RANK must match the C++ ConfigOptionMode order.
+assert.deepEqual(ctx.MODE_RANK, { basic: 0, simple: 1, advanced: 2, expert: 3, expert_plus: 4, develop: 5 },
     "mode rank matches the C++ ConfigOptionMode order");
 
 // modeBadge: the tag text for gated settings, empty once the setting is available.

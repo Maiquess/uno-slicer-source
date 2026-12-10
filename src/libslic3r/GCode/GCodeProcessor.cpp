@@ -659,6 +659,8 @@ void GCodeProcessor::TimeMachine::calculate_time(GCodeProcessorResult& result, P
             GCodeProcessorResult::MoveVertex& curr_move = result.moves[block.move_id];
             if (curr_move.type != EMoveType::Extrude &&
                 curr_move.type != EMoveType::Travel &&
+                curr_move.type != EMoveType::CombedTravel &&
+                curr_move.type != EMoveType::Coast &&
                 curr_move.type != EMoveType::Wipe)
               continue;
 
@@ -669,6 +671,8 @@ void GCodeProcessor::TimeMachine::calculate_time(GCodeProcessorResult& result, P
             if (!interpolate &&
                 prev_move.type != EMoveType::Extrude &&
                 prev_move.type != EMoveType::Travel &&
+                prev_move.type != EMoveType::CombedTravel &&
+                prev_move.type != EMoveType::Coast &&
                 prev_move.type != EMoveType::Wipe)
                 prev_move.actual_feedrate = block.feedrate_profile.entry;
 
@@ -3738,6 +3742,8 @@ void GCodeProcessor::reset()
     m_exclusion_volume_path_checker.clear();
     m_cached_position.reset();
     m_wiping = false;
+    m_coasting = false;
+    m_combing = false;
     m_flushing = false;
     m_virtual_flushing = false;
     m_wipe_tower = false;
@@ -4482,6 +4488,15 @@ void GCodeProcessor::process_tags(const std::string_view comment, bool producers
         } catch (...) {}
         return;
     }
+    if (comment == "UNO_COMBING_BEGIN" || comment == "UNO_COMBING_END") {
+        m_combing = comment == "UNO_COMBING_BEGIN";
+        return;
+    }
+    if (comment == "UNO_COASTING_BEGIN" || comment == "UNO_COASTING_END") {
+        m_coasting = comment == "UNO_COASTING_BEGIN";
+        return;
+    }
+
     // wipe start tag
     if (boost::starts_with(comment, reserved_tag(ETags::Wipe_Start))) {
         m_wiping = true;
@@ -5296,6 +5311,14 @@ void GCodeProcessor::process_G1(const std::array<std::optional<double>, 4>& axes
         return;
 
     EMoveType type = move_type(delta_pos);
+    if (type == EMoveType::Travel && delta_pos[E] == 0.f &&
+        (delta_pos[X] != 0.f || delta_pos[Y] != 0.f)) {
+        if (m_coasting)
+            type = EMoveType::Coast;
+        else if (m_combing)
+            type = EMoveType::CombedTravel;
+    }
+    const bool is_travel = type == EMoveType::Travel || type == EMoveType::CombedTravel;
     const float delta_xyz = std::sqrt(sqr(delta_pos[X]) + sqr(delta_pos[Y]) + sqr(delta_pos[Z]));
     m_travel_dist = delta_xyz;
 
@@ -5303,6 +5326,8 @@ void GCodeProcessor::process_G1(const std::array<std::optional<double>, 4>& axes
         std::optional<ExclusionVolumeMotionType> exclusion_motion_type;
         switch (type) {
         case EMoveType::Travel:
+        case EMoveType::Coast:
+        case EMoveType::CombedTravel:
             exclusion_motion_type = ExclusionVolumeMotionType::Travel;
             break;
         case EMoveType::Extrude:
@@ -5459,7 +5484,7 @@ void GCodeProcessor::process_G1(const std::array<std::optional<double>, 4>& axes
         // consumes it.
         block.skippable_type = m_skippable_type;
         //BBS: don't calculate travel time into extrusion path, except travel inside start and end gcode.
-        block.role = (type != EMoveType::Travel || m_extrusion_role == erCustom) ? m_extrusion_role : erNone;
+        block.role = (!is_travel || m_extrusion_role == erCustom) ? m_extrusion_role : erNone;
         block.distance = distance;
         block.g1_line_id = m_g1_line_id;
         block.move_id = static_cast<unsigned int>(m_result.moves.size());
@@ -5542,7 +5567,7 @@ void GCodeProcessor::process_G1(const std::array<std::optional<double>, 4>& axes
         } else
             acceleration =
                 (m_flavor == gcfKlipper) ? get_acceleration(static_cast<PrintEstimatedStatistics::ETimeMode>(i)) :
-                (type == EMoveType::Travel) ? get_travel_acceleration(static_cast<PrintEstimatedStatistics::ETimeMode>(i)) :
+                is_travel ? get_travel_acceleration(static_cast<PrintEstimatedStatistics::ETimeMode>(i)) :
                 (is_extrusion_only_move(delta_pos) ?
                     get_retract_acceleration(static_cast<PrintEstimatedStatistics::ETimeMode>(i)) :
                     get_acceleration(static_cast<PrintEstimatedStatistics::ETimeMode>(i)));
@@ -7568,7 +7593,7 @@ void GCodeProcessor::store_move_vertex(EMoveType type, EMovePathType path_type, 
     const bool has_z = delta_z > 0.0f;
     const bool has_e = delta_e > 0.0f;
     const float move_acceleration =
-        (type == EMoveType::Travel) ? get_travel_acceleration(normal_mode) :
+        (type == EMoveType::Travel || type == EMoveType::CombedTravel) ? get_travel_acceleration(normal_mode) :
         ((type == EMoveType::Retract || type == EMoveType::Unretract) ? get_retract_acceleration(normal_mode) :
                                                                     get_acceleration(normal_mode));
     const float junction_deviation = get_option_value(m_time_processor.machine_limits.machine_max_junction_deviation, normal_mode_id);
@@ -7592,7 +7617,7 @@ void GCodeProcessor::store_move_vertex(EMoveType type, EMovePathType path_type, 
         m_line_id + 1 :
         ((type == EMoveType::Seam) ? m_last_line_id : m_line_id);
 
-    if (type == EMoveType::Travel) {
+    if (type == EMoveType::Travel || type == EMoveType::CombedTravel) {
         m_result.print_statistics.total_travel_moves++;
         m_result.print_statistics.total_travel_distance += m_travel_dist;
     }

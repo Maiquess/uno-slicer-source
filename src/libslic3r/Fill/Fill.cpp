@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <cmath>
 #include <iterator>
+#include <optional>
 #include <math.h>
 #include <set>
 #include <map>
@@ -53,6 +54,27 @@ namespace Slic3r::FillAdaptive { struct Octree; }
 namespace Slic3r::FillLightning { class Generator; }
 
 namespace Slic3r {
+
+// Nonplanar provenance of generated fills (ported from PrusaSlicer Nonplanar).
+static void mark_fill_provenance(ExtrusionEntity *entity, const Surface &surface, size_t layer_id)
+{
+    auto mark = [&surface, layer_id](ExtrusionPath &path) {
+        path.nonplanar_source = surface.is_nonplanar();
+        path.distance_to_top = surface.is_nonplanar() ? surface.distance_to_top : -1.f;
+        path.source_layer_id = surface.source_layer_id != size_t(-1) ? surface.source_layer_id : layer_id;
+        path.source_surface_id = surface.source_surface_id;
+        if (path.source_path_id == 0)
+            path.source_path_id = next_nonplanar_path_id();
+    };
+    if (auto *path = dynamic_cast<ExtrusionPath*>(entity))
+        mark(*path);
+    else if (auto *loop = dynamic_cast<ExtrusionLoop*>(entity))
+        for (ExtrusionPath &path : loop->paths) mark(path);
+    else if (auto *multi = dynamic_cast<ExtrusionMultiPath*>(entity))
+        for (ExtrusionPath &path : multi->paths) mark(path);
+    else if (auto *collection = dynamic_cast<ExtrusionEntityCollection*>(entity))
+        for (ExtrusionEntity *child : collection->entities) mark_fill_provenance(child, surface, layer_id);
+}
 
 // Calculate infill rotation angle (in radians) for a given layer from a rotation template.
 // Grammar subset handled (rotation only):
@@ -274,6 +296,7 @@ struct SurfaceFillParams
 
     // FillParams
     float       	density = 0.f;
+    double     flow_above_bridge = 1.;
     // Infill line multiplier count.
     int   multiline = 1;
     // Don't adjust spacing to fill the space evenly.
@@ -327,6 +350,12 @@ struct SurfaceFillParams
     // Orca: forced print order of surface fill loops/fragments for center-based patterns.
     SurfaceFillOrder fill_order = SurfaceFillOrder::Default;
 
+	// Nonplanar material shell identity (target surface, shell offset).
+	// Fills of different shells must never be merged into one group: the
+	// group keeps the metadata of its first surface only.
+	int 			nonplanar_surface_id = -1;
+	float 			nonplanar_shell_offset = -1.f;
+
 	bool operator<(const SurfaceFillParams &rhs) const {
 #define RETURN_COMPARE_NON_EQUAL(KEY) if (this->KEY < rhs.KEY) return true; if (this->KEY > rhs.KEY) return false;
 #define RETURN_COMPARE_NON_EQUAL_TYPED(TYPE, KEY) if (TYPE(this->KEY) < TYPE(rhs.KEY)) return true; if (TYPE(this->KEY) > TYPE(rhs.KEY)) return false;
@@ -342,6 +371,7 @@ struct SurfaceFillParams
 		RETURN_COMPARE_NON_EQUAL(angle);
 		RETURN_COMPARE_NON_EQUAL(fixed_angle);
 		RETURN_COMPARE_NON_EQUAL(density);
+		RETURN_COMPARE_NON_EQUAL(flow_above_bridge);
 		RETURN_COMPARE_NON_EQUAL(multiline);
 //		RETURN_COMPARE_NON_EQUAL_TYPED(unsigned, dont_adjust);
 		RETURN_COMPARE_NON_EQUAL(anchor_length);
@@ -367,6 +397,8 @@ struct SurfaceFillParams
         RETURN_COMPARE_NON_EQUAL(center_of_surface_pattern);
         RETURN_COMPARE_NON_EQUAL(separated_infills);
 		RETURN_COMPARE_NON_EQUAL_TYPED(unsigned, fill_order);
+		RETURN_COMPARE_NON_EQUAL(nonplanar_surface_id);
+		RETURN_COMPARE_NON_EQUAL(nonplanar_shell_offset);
 
 		return false;
 	}
@@ -381,6 +413,7 @@ struct SurfaceFillParams
 				this->bridge                  == rhs.bridge                  &&
 				this->bridge_angle            == rhs.bridge_angle            &&
 				this->density                 == rhs.density                 &&
+				this->flow_above_bridge       == rhs.flow_above_bridge       &&
 				this->multiline               == rhs.multiline               &&
 //				this->dont_adjust             == rhs.dont_adjust             &&
 				this->anchor_length           == rhs.anchor_length           &&
@@ -400,7 +433,9 @@ struct SurfaceFillParams
                 this->adaptive_infill_interior_density   == rhs.adaptive_infill_interior_density   &&
                 this->adaptive_infill_gradient  == rhs.adaptive_infill_gradient  &&
                 this->smooth_factor           == rhs.smooth_factor           &&
-                this->fill_order              == rhs.fill_order;
+                this->fill_order              == rhs.fill_order &&
+				this->nonplanar_surface_id    == rhs.nonplanar_surface_id    &&
+				this->nonplanar_shell_offset  == rhs.nonplanar_shell_offset;
 	}
 };
 
@@ -906,12 +941,149 @@ void split_solid_surface(size_t layer_id, const SurfaceFill &fill, ExPolygons &n
 #endif
 }
 
+struct FillSurfaceSplit {
+    Surfaces surfaces;
+    size_t first_sub_top{0};
+    size_t first_reinforced{0};
+    size_t first_dense_under_top{0};
+    std::vector<bool> above_bridge;
+};
+
+static ExPolygons infill_under_top_mask(const Layer &layer, size_t region_id, const PrintRegionConfig &config)
+{
+    const Layer *above = layer.upper_layer;
+    if (above == nullptr)
+        return {};
+    const LayerRegion &shell = *above->regions()[region_id];
+    ExPolygons top = to_expolygons(shell.fill_surfaces.filter_by_type(stTop));
+    const ExPolygons bridge = to_expolygons(shell.fill_surfaces.filter_by_type(stInternalBridge));
+    if (bridge.empty())
+        return top;
+
+    // The lowest solid layer bridges over sparse infill. Keep only the portion that supports a top surface.
+    const double limit_z = above->print_z + config.top_shell_thickness.value;
+    ExPolygons projected_top;
+    int count = 1;
+    for (above = above->upper_layer; above != nullptr && (count < config.top_shell_layers.value || above->print_z <= limit_z + EPSILON);
+        above = above->upper_layer, ++count) {
+        append(projected_top, to_expolygons(above->regions()[region_id]->fill_surfaces.filter_by_type(stTop)));
+    }
+    append(top, intersection_ex(bridge, union_ex(projected_top)));
+    return union_ex(top);
+}
+
+// Apply the overrides to the affected regions only, leaving the original layer surfaces intact.
+static FillSurfaceSplit split_fill_overrides(const LayerRegion &region, const LayerRegion *upper_region,
+    bool reinforce, const ExPolygons &dense_mask, bool dense_has_priority)
+{
+    const ExPolygons top_mask = upper_region == nullptr ? ExPolygons{} :
+        to_expolygons(upper_region->fill_surfaces.filter_by_type(stTop));
+    const ExPolygons reinforcement_mask = reinforce ? region.small_feature_reinforcement_mask() : ExPolygons{};
+    if (top_mask.empty() && reinforcement_mask.empty() && dense_mask.empty())
+        return {};
+
+    FillSurfaceSplit split;
+    Surfaces sub_top, reinforced, dense_under_top;
+    for (const Surface &surface : region.fill_surfaces.surfaces) {
+        const bool solid = surface.surface_type == stInternalSolid && !top_mask.empty();
+        const bool sparse = surface.surface_type == stInternal && (!reinforcement_mask.empty() || !dense_mask.empty());
+        if (!solid && !sparse) {
+            split.surfaces.push_back(surface);
+            continue;
+        }
+        ExPolygons remaining{surface.expolygon};
+        const auto assign = [&](const ExPolygons &mask, Surfaces &target) {
+            if (mask.empty() || remaining.empty())
+                return;
+            ExPolygons covered = intersection_ex(remaining, mask);
+            if (!covered.empty()) {
+                remaining = diff_ex(remaining, mask);
+                surfaces_append(target, std::move(covered), surface);
+            }
+        };
+        if (solid) {
+            assign(top_mask, sub_top);
+        } else if (dense_has_priority) {
+            assign(dense_mask, dense_under_top);
+            assign(reinforcement_mask, reinforced);
+        } else {
+            assign(reinforcement_mask, reinforced);
+            assign(dense_mask, dense_under_top);
+        }
+        surfaces_append(split.surfaces, std::move(remaining), surface);
+    }
+    if (sub_top.empty() && reinforced.empty() && dense_under_top.empty())
+        return {};
+
+    split.first_sub_top = split.surfaces.size();
+    surfaces_append(split.surfaces, std::move(sub_top));
+    split.first_reinforced = split.surfaces.size();
+    surfaces_append(split.surfaces, std::move(reinforced));
+    split.first_dense_under_top = split.surfaces.size();
+    surfaces_append(split.surfaces, std::move(dense_under_top));
+    return split;
+}
+
+static void mark_fill_above_bridges(FillSurfaceSplit &split, const Surfaces &original, const ExPolygons &bridges)
+{
+    const auto &surfaces = split.surfaces.empty() ? original : split.surfaces;
+    const size_t first_sub_top = split.surfaces.empty() ? surfaces.size() : split.first_sub_top;
+    const size_t first_reinforced = split.surfaces.empty() ? surfaces.size() : split.first_reinforced;
+    const size_t first_dense = split.surfaces.empty() ? surfaces.size() : split.first_dense_under_top;
+
+    FillSurfaceSplit marked;
+    bool contains_bridge_followup = false;
+    for (size_t i = 0; i <= surfaces.size(); ++i) {
+        if (i == first_sub_top) marked.first_sub_top = marked.surfaces.size();
+        if (i == first_reinforced) marked.first_reinforced = marked.surfaces.size();
+        if (i == first_dense) marked.first_dense_under_top = marked.surfaces.size();
+        if (i == surfaces.size())
+            break;
+
+        const Surface &surface = surfaces[i];
+        if (surface.is_solid() && !surface.is_bridge()) {
+            const ExPolygons source{surface.expolygon};
+            ExPolygons covered = intersection_ex(source, bridges);
+            if (!covered.empty()) {
+                surfaces_append(marked.surfaces, diff_ex(source, bridges), surface);
+                marked.above_bridge.resize(marked.surfaces.size(), false);
+                surfaces_append(marked.surfaces, std::move(covered), surface);
+                marked.above_bridge.resize(marked.surfaces.size(), true);
+                contains_bridge_followup = true;
+                continue;
+            }
+        }
+        marked.surfaces.push_back(surface);
+        marked.above_bridge.push_back(false);
+    }
+    if (contains_bridge_followup)
+        split = std::move(marked);
+}
+
+static void scale_followup_fill(ExtrusionEntity &entity, double ratio)
+{
+    if (auto *path = dynamic_cast<ExtrusionPath *>(&entity)) {
+        path->mm3_per_mm *= ratio;
+    } else if (auto *mult = dynamic_cast<ExtrusionMultiPath *>(&entity)) {
+        for (ExtrusionPath &path : mult->paths)
+            scale_followup_fill(path, ratio);
+    } else if (auto *loop = dynamic_cast<ExtrusionLoop *>(&entity)) {
+        for (ExtrusionPath &path : loop->paths)
+            scale_followup_fill(path, ratio);
+    } else if (auto *collection = dynamic_cast<ExtrusionEntityCollection *>(&entity)) {
+        for (ExtrusionEntity *child : collection->entities)
+            scale_followup_fill(*child, ratio);
+    }
+}
+
 std::vector<SurfaceFill> group_fills(const Layer &layer, LockRegionParam &lock_param)
 {
 	std::vector<SurfaceFill> surface_fills;
 	// Fill in a map of a region & surface to SurfaceFillParams.
 	std::set<SurfaceFillParams> 						set_surface_params;
 	std::vector<std::vector<const SurfaceFillParams*>> 	region_to_surface_params(layer.regions().size(), std::vector<const SurfaceFillParams*>());
+    std::vector<FillSurfaceSplit> split_surfaces(layer.regions().size());
+    std::optional<ExPolygons> lower_bridges;
     SurfaceFillParams									params;
     bool 												has_internal_voids = false;
 	const PrintObjectConfig&							object_config = layer.object()->config();
@@ -934,17 +1106,62 @@ std::vector<SurfaceFill> group_fills(const Layer &layer, LockRegionParam &lock_p
 
 	for (size_t region_id = 0; region_id < layer.regions().size(); ++ region_id) {
 		const LayerRegion  &layerm = *layer.regions()[region_id];
-		region_to_surface_params[region_id].assign(layerm.fill_surfaces.size(), nullptr);
-	    for (const Surface &surface : layerm.fill_surfaces.surfaces)
+        const PrintRegionConfig &region_config = layerm.region().config();
+        const auto sub_top_pattern = region_config.sub_top_infill_pattern.value;
+        const LayerRegion *upper_region = nullptr;
+        if (sub_top_pattern != SubTopInfillPattern::Inherit &&
+            int(sub_top_pattern) != int(region_config.internal_solid_infill_pattern.value) &&
+            layer.upper_layer != nullptr && layerm.fill_surfaces.has(stInternalSolid))
+            upper_region = layer.upper_layer->regions()[region_id];
+        const double reinforcement_density = region_config.small_feature_reinforcement_density.value;
+        const bool partial_reinforcement = region_config.small_feature_reinforcement &&
+            reinforcement_density < 100. && region_config.sparse_infill_density.value > 0. &&
+            reinforcement_density > region_config.sparse_infill_density.value &&
+            !layer.object()->print()->config().spiral_mode &&
+            layerm.fill_surfaces.has(stInternal);
+        const double density_under_top = region_config.infill_density_under_top.value;
+        const bool dense_under_top = density_under_top > region_config.sparse_infill_density.value &&
+            !layer.object()->print()->config().spiral_mode && layerm.fill_surfaces.has(stInternal);
+        auto &split = split_surfaces[region_id];
+        if (upper_region != nullptr || partial_reinforcement || dense_under_top) {
+            const ExPolygons dense_mask = dense_under_top ? infill_under_top_mask(layer, region_id, region_config) : ExPolygons{};
+            split = split_fill_overrides(layerm, upper_region, partial_reinforcement, dense_mask,
+                density_under_top >= reinforcement_density);
+        }
+        const double bridge_followup_ratio = region_config.infill_flow_above_bridge.value / 100.;
+        if (bridge_followup_ratio != 1. && layer.lower_layer != nullptr && layer.lower_layer->id() > 0) {
+            if (!lower_bridges) {
+                ExPolygons bridge_regions;
+                for (const LayerRegion *below : layer.lower_layer->regions())
+                    for (const Surface &surface : below->fill_surfaces.surfaces)
+                        if (surface.is_bridge())
+                            bridge_regions.push_back(surface.expolygon);
+                lower_bridges = union_ex(bridge_regions);
+            }
+            if (!lower_bridges->empty())
+                mark_fill_above_bridges(split, layerm.fill_surfaces.surfaces, *lower_bridges);
+        }
+        const Surfaces &surfaces = split.surfaces.empty() ? layerm.fill_surfaces.surfaces : split.surfaces;
+        const size_t first_sub_top = split.surfaces.empty() ? surfaces.size() : split.first_sub_top;
+        const size_t first_reinforced = split.surfaces.empty() ? surfaces.size() : split.first_reinforced;
+        const size_t first_dense_under_top = split.surfaces.empty() ? surfaces.size() : split.first_dense_under_top;
+        region_to_surface_params[region_id].assign(surfaces.size(), nullptr);
+	    for (const Surface &surface : surfaces)
 	        if (surface.surface_type == stInternalVoid)
 	        	has_internal_voids = true;
 	        else {
-		        const PrintRegionConfig &region_config = layerm.region().config();
 		        FlowRole extrusion_role = surface.is_top() ? frTopSolidInfill : (surface.is_solid() ? frSolidInfill : frInfill);
 		        bool     is_bridge 	    = layer.id() > 0 && surface.is_bridge();
 		        params.extruder 	 = layerm.region().extruder(extrusion_role);
 		        params.pattern 		 = region_config.sparse_infill_pattern.value;
 		        params.density       = float(region_config.sparse_infill_density);
+                const size_t surface_index = size_t(&surface - surfaces.data());
+                params.flow_above_bridge = !split.above_bridge.empty() && split.above_bridge[surface_index] ?
+                    bridge_followup_ratio : 1.;
+                if (surface_index >= first_reinforced) {
+                    params.pattern = ipRectilinear;
+                    params.density = float(surface_index >= first_dense_under_top ? density_under_top : reinforcement_density);
+                }
                 params.lateral_lattice_angle_1 = region_config.lateral_lattice_angle_1;
                 params.lateral_lattice_angle_2 = region_config.lateral_lattice_angle_2;
                 params.infill_overhang_angle = region_config.infill_overhang_angle;
@@ -961,7 +1178,18 @@ std::vector<SurfaceFill> group_fills(const Layer &layer, LockRegionParam &lock_p
                     params.infill_complete_top = region_config.infill_complete_top;
                 }
 
-                if (surface.is_solid()) {
+                if (surface.is_nonplanar()) {
+                    // Conformal shells (ported from PrusaSlicer Nonplanar): the top
+                    // shell is monotonic or rectilinear like a planar solid infill
+                    // and always dense; the lower shells use the internal solid
+                    // pattern (PrusaSlicer's "ensuring" has no Orca counterpart).
+                    if (surface.surface_type == stTopNonplanar)
+                        params.pattern = (region_config.top_surface_pattern == ipMonotonic || region_config.top_surface_pattern == ipMonotonicLine) ?
+                            ipMonotonic : ipRectilinear;
+                    else
+                        params.pattern = region_config.internal_solid_infill_pattern.value;
+                    params.density = 100.f;
+                } else if (surface.is_solid()) {
                     if (surface.is_external() && !is_bridge) {
                         if (surface.is_top()) {
                             params.pattern = region_config.top_surface_pattern.value;
@@ -972,7 +1200,8 @@ std::vector<SurfaceFill> group_fills(const Layer &layer, LockRegionParam &lock_p
                             params.density = float(region_config.bottom_surface_density);
                         }
                     } else if (surface.is_solid_infill()) {
-                        params.pattern = region_config.internal_solid_infill_pattern.value;
+                        params.pattern = size_t(&surface - surfaces.data()) >= first_sub_top ?
+                            static_cast<InfillPattern>(sub_top_pattern) : region_config.internal_solid_infill_pattern.value;
                         params.density = 100.f;
                     } else {
                         if (region_config.top_surface_pattern == ipMonotonic || region_config.top_surface_pattern == ipMonotonicLine)
@@ -1054,7 +1283,24 @@ std::vector<SurfaceFill> group_fills(const Layer &layer, LockRegionParam &lock_p
                         params.fixed_angle = !region_config.solid_infill_rotate_template.value.empty();
                     }
                 }
+                if (surface.is_nonplanar() && object_config.set_nonplanar_top_surface_direction.value) {
+                    // Fixed direction of the top shell; each shell below
+                    // crosses the one above it.
+                    const long shell = std::lround(surface.distance_to_top / layer.height);
+                    params.angle = float(Geometry::deg2rad(object_config.nonplanar_top_surface_direction.value + (shell % 2 ? 90. : 0.)));
+                    params.fixed_angle = true;
+                }
                 params.bridge_angle = float(surface.bridge_angle);
+                if (surface.is_nonplanar()) {
+                    if (surface.source_surface_id < 0 || surface.distance_to_top < 0)
+                        throw_nonplanar_internal(nonplanar_location(layer.print_z, layer.id()),
+                            "fill surface without target surface or shell offset", layer.object()->id().id);
+                    params.nonplanar_surface_id   = surface.source_surface_id;
+                    params.nonplanar_shell_offset = surface.distance_to_top;
+                } else {
+                    params.nonplanar_surface_id   = -1;
+                    params.nonplanar_shell_offset = -1.f;
+                }
 
                 // ORCA: Align infill angle to model
                 float align_offset = 0.f;
@@ -1092,7 +1338,10 @@ std::vector<SurfaceFill> group_fills(const Layer &layer, LockRegionParam &lock_p
 		        } else {
 					// Internal infill. Calculating infill line spacing independent of the current layer height and 1st layer status,
 					// so that internall infill will be aligned over all layers of the current region.
-		            params.spacing = layerm.region().flow(*layer.object(), frInfill, layer.object()->config().layer_height, false).spacing();
+                    const bool separate_first_width = layer.id() == 0 &&
+                        layer.object()->print()->config().initial_layer_infill_line_width.value > 0;
+                    params.spacing = separate_first_width ? params.flow.spacing() :
+                        layerm.region().flow(*layer.object(), frInfill, object_config.layer_height, false).spacing();
 		            // Anchor a sparse infill to inner perimeters with the following anchor length:
 			        params.anchor_length = float(region_config.infill_anchor);
 					if (region_config.infill_anchor.percent)
@@ -1127,7 +1376,7 @@ std::vector<SurfaceFill> group_fills(const Layer &layer, LockRegionParam &lock_p
 
 		        if (it_params == set_surface_params.end())
 		        	it_params = set_surface_params.insert(it_params, params);
-		        region_to_surface_params[region_id][&surface - &layerm.fill_surfaces.surfaces.front()] = &(*it_params);
+		        region_to_surface_params[region_id][&surface - surfaces.data()] = &(*it_params);
 		    }
 	}
 
@@ -1139,9 +1388,11 @@ std::vector<SurfaceFill> group_fills(const Layer &layer, LockRegionParam &lock_p
 
 	for (size_t region_id = 0; region_id < layer.regions().size(); ++ region_id) {
 		const LayerRegion &layerm = *layer.regions()[region_id];
-	    for (const Surface &surface : layerm.fill_surfaces.surfaces)
+        const Surfaces &split = split_surfaces[region_id].surfaces;
+        const Surfaces &surfaces = split.empty() ? layerm.fill_surfaces.surfaces : split;
+	    for (const Surface &surface : surfaces)
 	        if (surface.surface_type != stInternalVoid) {
-	        	const SurfaceFillParams *params = region_to_surface_params[region_id][&surface - &layerm.fill_surfaces.surfaces.front()];
+                const SurfaceFillParams *params = region_to_surface_params[region_id][&surface - surfaces.data()];
 				if (params != nullptr) {
 	        		SurfaceFill &fill = surface_fills[params->idx];
                     if (fill.region_id == size_t(-1)) {
@@ -1236,6 +1487,8 @@ std::vector<SurfaceFill> group_fills(const Layer &layer, LockRegionParam &lock_p
 	        	}
 	        if (internal_solid_fill == nullptr) {
 	        	// Produce another solid fill.
+		        params.nonplanar_surface_id   = -1;
+		        params.nonplanar_shell_offset = -1.f;
 		        params.extruder 	 = layerm.region().extruder(frSolidInfill);
                 const auto top_pattern = layerm.region().config().top_surface_pattern;
                 if(top_pattern == ipMonotonic || top_pattern == ipMonotonicLine)
@@ -1518,9 +1771,15 @@ void Layer::make_fills(const FillAdaptive::RegionOctrees* fill_octrees, FillLigh
                     params.density = 1.0f - (1.0f - elefant_density) * (elefant_layers - (f->layer_id - 1)) / elefant_layers; // Reverse calculation - The higher layer number means the higher density. Counting starts from the second layer.
             }
             // make fill
-			f->fill_surface_extrusion(&surface_fill.surface,
-				params,
-				m_regions[surface_fill.region_id]->fills.entities);
+            auto &entities = m_regions[surface_fill.region_id]->fills.entities;
+            const size_t fill_begin = entities.size();
+            f->fill_surface_extrusion(&surface_fill.surface, params, entities);
+            if (this->object()->config().use_nonplanar_layers.value)
+                for (size_t i = fill_begin; i < entities.size(); ++i)
+                    mark_fill_provenance(entities[i], surface_fill.surface, this->id());
+            if (surface_fill.params.flow_above_bridge != 1.)
+                for (size_t i = fill_begin; i < entities.size(); ++i)
+                    scale_followup_fill(*entities[i], surface_fill.params.flow_above_bridge);
 		}
     }
 

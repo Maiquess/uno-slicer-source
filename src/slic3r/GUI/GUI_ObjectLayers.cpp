@@ -124,7 +124,14 @@ wxSizer* ObjectLayers::create_layer(const t_layer_height_range& range, PlusMinus
             add_button->range = new_range;
         update_focus_data(new_range, etMinZ, enter_pressed);
 
-        return wxGetApp().obj_list()->edit_layer_range(range, new_range, dont_update_ui);
+        if (wxGetApp().obj_list()->edit_layer_range(range, new_range, dont_update_ui))
+            return true;
+        if (delete_button)
+            delete_button->range = range;
+        if (add_button)
+            add_button->range = range;
+        m_selectable_range = range;
+        return false;
     });
 
     select_editor(editor, is_last_edited_range);
@@ -154,7 +161,14 @@ wxSizer* ObjectLayers::create_layer(const t_layer_height_range& range, PlusMinus
             add_button->range = new_range;
         update_focus_data(new_range, etMaxZ, enter_pressed);
 
-        return wxGetApp().obj_list()->edit_layer_range(range, new_range, dont_update_ui);
+        if (wxGetApp().obj_list()->edit_layer_range(range, new_range, dont_update_ui))
+            return true;
+        if (delete_button)
+            delete_button->range = range;
+        if (add_button)
+            add_button->range = range;
+        m_selectable_range = range;
+        return false;
     });
 
     //select_editor(editor, is_last_edited_range);

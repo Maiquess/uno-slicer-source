@@ -3,6 +3,7 @@
 #include <nlohmann/json_fwd.hpp>
 
 #include <libslic3r/Config.hpp>
+#include <libslic3r_version.h>
 
 #include <wx/string.h>
 #include <wx/thread.h>
@@ -81,8 +82,8 @@ struct AppAction
     // without a GUI icon, plugins). Set from NativeCommands / the setting's category icon.
     std::string icon;
     // Settings mode required to edit this action (SettingActions only). The palette prompts before
-    // running an action whose mode is above the user's current mode. comSimple for everything else.
-    ConfigOptionMode required_mode = comSimple;
+    // running an action whose mode is above the user's current mode. comBasic for everything else.
+    ConfigOptionMode required_mode = comBasic;
     // Description shown in the Speed Dial's footer strip (SettingActions: the localized tooltip).
     std::string tooltip;
     // Search-only alias when the title differs from the descriptive ConfigOptionDef name (e.g. title
@@ -133,7 +134,7 @@ private:
 // command catalog and the dynamically materialised setting/plate/recent actions so every built-in
 // action re-keys together.
 inline constexpr const char* kOrcaSourceKey  = "orca";
-inline constexpr const char* kOrcaSourceName = "OrcaSlicer";
+inline constexpr const char* kOrcaSourceName = SLIC3R_APP_FULL_NAME;
 
 // True when a setting at `setting_mode` cannot be edited in `current_mode` and the UI must switch
 // first. Developer settings are handled as a separate prompt by the Speed Dial.

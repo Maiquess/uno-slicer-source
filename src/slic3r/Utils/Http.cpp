@@ -574,6 +574,12 @@ Http& Http::timeout_max(long timeout)
     return *this;
 }
 
+Http& Http::follow_redirects(bool enable)
+{
+    if (p) { ::curl_easy_setopt(p->curl, CURLOPT_FOLLOWLOCATION, enable ? 1L : 0L); }
+    return *this;
+}
+
 Http& Http::size_limit(size_t sizeLimit)
 {
 	if (p) { p->limit = sizeLimit; }
